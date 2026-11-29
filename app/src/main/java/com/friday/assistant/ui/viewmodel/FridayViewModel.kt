@@ -70,6 +70,7 @@ data class SystemPermissionsState(
     val hasContacts: Boolean = false,
     val hasPhone: Boolean = false,
     val hasLocation: Boolean = false,
+    val hasBluetooth: Boolean = false,
     val hasNotificationListener: Boolean = false
 ) {
     val coreReady: Boolean get() = hasMic && hasOverlay && hasAssistantRole
@@ -475,6 +476,14 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun onBluetoothPermissionsUpdated() {
+        refreshSystemStatus()
+        if (_prefs.value.bleWearableEnabled && bleManager.hasPermissions()) {
+            notifyServiceAction(FridayService.ACTION_RELOAD_BLE_WEARABLE)
+            bleManager.setEnabled(true)
+        }
+    }
+
     fun downloadDefaultLlm() {
         if (_models.value.llmDownloading) return
         _models.update { it.copy(llmDownloading = true, llmDownloadProgress = 0f, llmDownloadError = null) }
@@ -630,6 +639,12 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             hasContacts = hasPermission(Manifest.permission.READ_CONTACTS),
             hasPhone = hasPermission(Manifest.permission.CALL_PHONE),
             hasLocation = hasPermission(Manifest.permission.ACCESS_FINE_LOCATION),
+            hasBluetooth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                hasPermission(Manifest.permission.BLUETOOTH_SCAN) &&
+                    hasPermission(Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+            },
             hasNotificationListener = listenerEnabled
         )
     }

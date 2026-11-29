@@ -92,6 +92,16 @@ fun SettingsScreen(
 
     val prefs by viewModel.prefs.collectAsState()
     val perms by viewModel.permissions.collectAsState()
+    val bluetoothPerms = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_CONNECT
+            )
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+    }
     val models by viewModel.models.collectAsState()
     val bleState by viewModel.bleConnectionState.collectAsState()
     val bleDevice by viewModel.bleDeviceName.collectAsState()
@@ -109,6 +119,7 @@ fun SettingsScreen(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.refreshSystemStatus()
+        viewModel.onBluetoothPermissionsUpdated()
     }
 
     val ggufPicker = rememberLauncherForActivityResult(
@@ -219,8 +230,9 @@ fun SettingsScreen(
 
             SettingToggleRow(
                 title = "BLE Pendant Wearable",
-                subtitle = when (bleState) {
-                    FridayBleWearableManager.ConnectionState.CONNECTED -> {
+                subtitle = when {
+                    !perms.hasBluetooth -> "Nearby devices (Bluetooth) permission required — tap Rescan or Grant"
+                    bleState == FridayBleWearableManager.ConnectionState.CONNECTED -> {
                         val base = "Connected to ${bleDevice ?: "Friday-Pendant"}"
                         val bat = bleBattery
                         val mv = bleBatteryMv
@@ -232,19 +244,35 @@ fun SettingsScreen(
                             "$base • Battery: $bat%"
                         } else base
                     }
-                    FridayBleWearableManager.ConnectionState.SCANNING -> "Scanning for XIAO nRF52840 pendant..."
-                    FridayBleWearableManager.ConnectionState.CONNECTING -> "Establishing GATT link..."
-                    FridayBleWearableManager.ConnectionState.DISCONNECTED -> "Disconnected"
+                    bleState == FridayBleWearableManager.ConnectionState.SCANNING -> "Scanning for XIAO nRF52840 pendant..."
+                    bleState == FridayBleWearableManager.ConnectionState.CONNECTING -> "Establishing GATT link..."
+                    else -> "Disconnected"
                 },
                 checked = prefs.bleWearableEnabled,
-                onCheckedChange = viewModel::setBleWearableEnabled
+                onCheckedChange = { enabled ->
+                    viewModel.setBleWearableEnabled(enabled)
+                    if (enabled && !perms.hasBluetooth) {
+                        permissionLauncher.launch(bluetoothPerms)
+                    }
+                }
             )
             if (prefs.bleWearableEnabled) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(onClick = { viewModel.triggerBleReconnect() }) {
+                    if (!perms.hasBluetooth) {
+                        TextButton(onClick = { permissionLauncher.launch(bluetoothPerms) }) {
+                            Text("Grant Bluetooth Permission", color = colors.primary)
+                        }
+                    }
+                    TextButton(onClick = {
+                        if (!perms.hasBluetooth) {
+                            permissionLauncher.launch(bluetoothPerms)
+                        } else {
+                            viewModel.triggerBleReconnect()
+                        }
+                    }) {
                         Icon(Icons.Default.Refresh, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Rescan Pendant", color = colors.primary)
@@ -452,6 +480,11 @@ fun SettingsScreen(
         FridayCard {
             PermissionRow("Microphone", "Voice commands & speech recognition", perms.hasMic) {
                 permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            }
+            HorizontalDivider(color = colors.cardBorder, modifier = Modifier.padding(vertical = 8.dp))
+
+            PermissionRow("Nearby Devices (Bluetooth)", "Connect & stream audio from XIAO pendant", perms.hasBluetooth) {
+                permissionLauncher.launch(bluetoothPerms)
             }
             HorizontalDivider(color = colors.cardBorder, modifier = Modifier.padding(vertical = 8.dp))
 

@@ -2,7 +2,10 @@ package com.friday.assistant.ui.screens
 
 import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -117,6 +120,25 @@ private fun FridayAppShell(viewModel: FridayViewModel) {
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.refreshSystemStatus()
+    }
+
+    val blePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.onBluetoothPermissionsUpdated()
+    }
+
+    val permsState by viewModel.permissions.collectAsState()
+    val prefsState by viewModel.prefs.collectAsState()
+    LaunchedEffect(prefsState.bleWearableEnabled, permsState.hasBluetooth) {
+        if (prefsState.bleWearableEnabled && !permsState.hasBluetooth) {
+            val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+            blePermissionLauncher.launch(perms)
+        }
     }
 
     val current = backStack.lastOrNull() ?: FridayDestination.Home
