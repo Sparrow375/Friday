@@ -70,6 +70,10 @@ class WakeWordDetector(
     private var ringWriteIndex = 0
     private var samplesCollected = 0
 
+    // Accumulator for streaming float chunks (e.g., 256-sample BLE frames -> 1280-sample / 80ms hops)
+    private val streamAccumBuffer = ShortArray(1280)
+    private var streamAccumIndex = 0
+
     // Adaptive AC noise floor & VAD hangover
     private var backgroundRms = 60f
     private var speechActiveFrames = 0
@@ -98,6 +102,7 @@ class WakeWordDetector(
         listeningStartMs = System.currentTimeMillis()
         ringWriteIndex = 0
         samplesCollected = 0
+        streamAccumIndex = 0
         speechActiveFrames = 0
         backgroundRms = 60f
         resetWakeHistory()
@@ -109,6 +114,7 @@ class WakeWordDetector(
         isListeningEnabled = false
         ringWriteIndex = 0
         samplesCollected = 0
+        streamAccumIndex = 0
         speechActiveFrames = 0
         resetWakeHistory()
         Arrays.fill(ringBuffer, 0.toShort())
@@ -117,6 +123,22 @@ class WakeWordDetector(
 
     fun shutdown() {
         stopListening()
+    }
+
+    /**
+     * Feeds normalized [-1.0f, 1.0f] PCM chunks (e.g., from BLE pendant ADPCM stream)
+     * in 80ms (1280-sample) hops matching PhoneticWakeWordNetV2's training stride.
+     */
+    fun feedFloatStream(samples: FloatArray) {
+        if (!isListeningEnabled || samples.isEmpty()) return
+        for (sample in samples) {
+            val scaled = (sample * 32768.0f).coerceIn(-32768.0f, 32767.0f).toInt().toShort()
+            streamAccumBuffer[streamAccumIndex++] = scaled
+            if (streamAccumIndex >= streamAccumBuffer.size) {
+                streamAccumIndex = 0
+                onAudioFrame(streamAccumBuffer, streamAccumBuffer.size)
+            }
+        }
     }
 
     /**

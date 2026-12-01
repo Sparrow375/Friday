@@ -125,52 +125,125 @@ class FridayBleWearableManager private constructor(private val context: Context)
 
     @Volatile
     private var continuousDictationMode = false
+    @Volatile
+    private var suppressNextEndDispatch = false
+
+    private val gattWriteQueue = java.util.ArrayDeque<Pair<ByteArray, String>>()
+    private var isGattWriteInFlight = false
+    private val gattWriteLock = Any()
+
+    private val gattWriteTimeoutRunnable = Runnable {
+        synchronized(gattWriteLock) {
+            if (isGattWriteInFlight) {
+                FridayLogger.w(TAG, "GATT write callback timed out; advancing write queue")
+                isGattWriteInFlight = false
+            }
+        }
+        drainGattWriteQueue()
+    }
+
+    private fun clearGattWriteQueue() {
+        mainHandler.removeCallbacks(gattWriteTimeoutRunnable)
+        synchronized(gattWriteLock) {
+            gattWriteQueue.clear()
+            isGattWriteInFlight = false
+        }
+    }
 
     fun setContinuousDictationMode(enabled: Boolean) {
         continuousDictationMode = enabled
         if (enabled) {
+            suppressNextEndDispatch = false
             mainHandler.removeCallbacks(streamTimeoutRunnable)
         }
     }
 
+    /**
+     * Marks that FridayService is stopping dictation and will drain finalizeAudioStream(dispatchCallback = false)
+     * synchronously after 0x12 flushes. Prevents 0x03/IDLE notifications from clearing the buffer prematurely.
+     */
+    fun beginManualDictationStop() {
+        suppressNextEndDispatch = true
+        mainHandler.removeCallbacks(streamTimeoutRunnable)
+    }
+
     fun sendControlByte(opcode: Byte) {
-        val gatt = activeGatt ?: return
-        val service = gatt.getService(SERVICE_UUID) ?: return
-        val char = service.getCharacteristic(COMMAND_CHAR_UUID) ?: return
-        val bytes = byteArrayOf(opcode)
+        enqueueCommandWrite(byteArrayOf(opcode), "control byte 0x%02X".format(opcode))
+    }
+
+    fun sendTextToWearable(text: String) {
+        val bytes = text.toByteArray(Charsets.UTF_8).take(240).toByteArray()
+        if (bytes.isNotEmpty()) {
+            enqueueCommandWrite(bytes, "text echo (${bytes.size}B)")
+        }
+    }
+
+    private fun enqueueCommandWrite(bytes: ByteArray, label: String) {
+        synchronized(gattWriteLock) {
+            if (activeGatt == null) return
+            gattWriteQueue.addLast(bytes to label)
+        }
+        drainGattWriteQueue()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun drainGattWriteQueue() {
+        val item: Pair<ByteArray, String>
+        synchronized(gattWriteLock) {
+            if (isGattWriteInFlight) return
+            item = gattWriteQueue.pollFirst() ?: return
+            isGattWriteInFlight = true
+        }
+
+        val (bytes, label) = item
+        val gatt = activeGatt
+        val char = gatt?.getService(SERVICE_UUID)?.getCharacteristic(COMMAND_CHAR_UUID)
+        if (gatt == null || char == null) {
+            synchronized(gattWriteLock) { isGattWriteInFlight = false }
+            return
+        }
+
+        mainHandler.removeCallbacks(gattWriteTimeoutRunnable)
+        mainHandler.postDelayed(gattWriteTimeoutRunnable, 450L)
+
+        var dispatched = false
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeCharacteristic(char, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+            dispatched = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val status = gatt.writeCharacteristic(char, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+                if (status != android.bluetooth.BluetoothStatusCodes.SUCCESS) {
+                    FridayLogger.w(TAG, "GATT write busy/failed for $label (status=$status); retrying...")
+                }
+                status == android.bluetooth.BluetoothStatusCodes.SUCCESS
             } else {
                 @Suppress("DEPRECATION")
                 char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                 @Suppress("DEPRECATION")
                 char.value = bytes
                 @Suppress("DEPRECATION")
-                gatt.writeCharacteristic(char)
+                val ok = gatt.writeCharacteristic(char)
+                if (!ok) {
+                    FridayLogger.w(TAG, "GATT write returned false for $label; retrying...")
+                }
+                ok
             }
-            FridayLogger.i(TAG, "Sent control byte 0x%02X to wearable".format(opcode))
+            if (dispatched) {
+                FridayLogger.i(TAG, "Sent $label to wearable")
+            }
         } catch (e: Exception) {
-            FridayLogger.w(TAG, "Error sending control byte 0x%02X to wearable: ${e.message}".format(opcode))
+            FridayLogger.w(TAG, "Error sending $label to wearable: ${e.message}")
+            dispatched = false
         }
-    }
 
-    fun sendTextToWearable(text: String) {
-        val gatt = activeGatt ?: return
-        val service = gatt.getService(SERVICE_UUID) ?: return
-        val char = service.getCharacteristic(COMMAND_CHAR_UUID) ?: return
-        val bytes = text.toByteArray(Charsets.UTF_8).take(240).toByteArray()
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeCharacteristic(char, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
-            } else {
-                @Suppress("DEPRECATION")
-                char.value = bytes
-                @Suppress("DEPRECATION")
-                gatt.writeCharacteristic(char)
+        if (!dispatched) {
+            mainHandler.removeCallbacks(gattWriteTimeoutRunnable)
+            synchronized(gattWriteLock) {
+                isGattWriteInFlight = false
+                // Re-queue at front once if GATT is still connected
+                if (activeGatt != null) {
+                    gattWriteQueue.addFirst(item)
+                }
             }
-        } catch (e: Exception) {
-            FridayLogger.w(TAG, "Error echoing text to wearable: ${e.message}")
+            mainHandler.postDelayed({ drainGattWriteQueue() }, 30L)
         }
     }
 
@@ -313,6 +386,7 @@ class FridayBleWearableManager private constructor(private val context: Context)
     @SuppressLint("MissingPermission")
     fun disconnect() {
         stopScan()
+        clearGattWriteQueue()
         mainHandler.removeCallbacks(scanTimeoutRunnable)
         try {
             activeGatt?.disconnect()
@@ -338,6 +412,7 @@ class FridayBleWearableManager private constructor(private val context: Context)
                 gatt?.requestMtu(512)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 FridayLogger.w(TAG, "Disconnected from Friday-Wearable GATT server.")
+                clearGattWriteQueue()
                 _connectionState.value = ConnectionState.DISCONNECTED
                 _batteryPercent.value = null
                 _batteryMillivolts.value = null
@@ -420,6 +495,21 @@ class FridayBleWearableManager private constructor(private val context: Context)
             }
         }
 
+        override fun onCharacteristicWrite(
+            gatt: BluetoothGatt?,
+            characteristic: BluetoothGattCharacteristic?,
+            status: Int
+        ) {
+            mainHandler.removeCallbacks(gattWriteTimeoutRunnable)
+            synchronized(gattWriteLock) {
+                isGattWriteInFlight = false
+            }
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                FridayLogger.w(TAG, "onCharacteristicWrite failed: uuid=${characteristic?.uuid}, status=$status")
+            }
+            drainGattWriteQueue()
+        }
+
         @Deprecated("Deprecated in Java")
         override fun onCharacteristicChanged(gatt: BluetoothGatt?, characteristic: BluetoothGattCharacteristic?) {
             // Android 13+ (Tiramisu+) uses onCharacteristicChanged(gatt, characteristic, value).
@@ -469,6 +559,11 @@ class FridayBleWearableManager private constructor(private val context: Context)
 
     fun finalizeAudioStream(dispatchCallback: Boolean = true): FloatArray {
         mainHandler.removeCallbacks(streamTimeoutRunnable)
+        val wasDictation = continuousDictationMode
+        suppressNextEndDispatch = false
+        if (!dispatchCallback) {
+            continuousDictationMode = false
+        }
 
         val chunksSnapshot: List<FloatArray>
         val totalSamples: Int
@@ -496,7 +591,7 @@ class FridayBleWearableManager private constructor(private val context: Context)
             }
             if (dispatchCallback) {
                 mainHandler.post {
-                    if (continuousDictationMode) {
+                    if (wasDictation) {
                         onDictationFinished?.invoke(merged)
                         onDictationSegmentReady?.invoke(merged)
                     } else {
@@ -547,12 +642,16 @@ class FridayBleWearableManager private constructor(private val context: Context)
                     }
                     0x00 -> {
                         FridayLogger.d(TAG, "Wearable is idle.")
-                        val hasPendingAudio = synchronized(audioStreamLock) { decodedTotalSamples > 0 }
-                        if (hasPendingAudio) {
-                            FridayLogger.i(TAG, "Wearable signaled IDLE while decoded audio remains in buffer; finalizing stream")
-                            finalizeAudioStream()
-                        } else {
+                        if (suppressNextEndDispatch) {
                             _isAudioStreaming.value = false
+                        } else {
+                            val hasPendingAudio = synchronized(audioStreamLock) { decodedTotalSamples > 0 }
+                            if (hasPendingAudio) {
+                                FridayLogger.i(TAG, "Wearable signaled IDLE while decoded audio remains in buffer; finalizing stream")
+                                finalizeAudioStream()
+                            } else {
+                                _isAudioStreaming.value = false
+                            }
                         }
                     }
                 }
@@ -589,6 +688,7 @@ class FridayBleWearableManager private constructor(private val context: Context)
 
                                 _isAudioStreaming.value = true
                                 _streamChunksReceived.value = 0
+                                suppressNextEndDispatch = false
                                 resetStreamBuffers()
                                 resetStreamTimeout()
                                 FridayLogger.i(TAG, "Incoming Wearable Audio Header: $expectedChunks chunks, $expectedBytes bytes @ ${sampleRate}Hz")
@@ -627,9 +727,13 @@ class FridayBleWearableManager private constructor(private val context: Context)
                     }
 
                     0x03 -> {
-                        // Audio End: 0x03 -> Finalize and dispatch!
+                        // Audio End: 0x03 -> Finalize and dispatch (unless FridayService is synchronously draining manual dictation stop)
                         FridayLogger.i(TAG, "Wearable signaled end-of-audio sentinel (0x03)")
-                        finalizeAudioStream()
+                        if (suppressNextEndDispatch) {
+                            _isAudioStreaming.value = false
+                        } else {
+                            finalizeAudioStream()
+                        }
                     }
 
                     0x04 -> {

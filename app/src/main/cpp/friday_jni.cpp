@@ -153,11 +153,13 @@ Java_com_friday_assistant_core_native_WhisperEngine_transcribeWhisper(
     params.abort_callback_user_data = nullptr;
 
     if (is_long_form) {
-        // Multi-segment long-form transcription for lectures / interviews (no token cap)
-        params.no_timestamps = false;
-        params.max_tokens = 0;
+        // Multi-segment long-form transcription for lectures / interviews.
+        // Keep no_context = true and temperature_inc = 0.2f so whisper-tiny cannot lock into ". . . ." loops.
+        params.no_timestamps = true;
+        params.max_tokens = 256;
         params.single_segment = false;
-        params.no_context = false;
+        params.no_context = true;
+        params.temperature_inc = 0.2f;
         params.greedy.best_of = 1;
     } else {
         // Ultra-low latency voice command transcription

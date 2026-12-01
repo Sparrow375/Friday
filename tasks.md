@@ -199,3 +199,11 @@
 - [x] 145. Collect `1,902` strictly disjoint real-world negative clips (`scripts/collect_realworld_negatives.py` -> `rw_chatter_*`, `rw_chaos_*`, `rw_music_*`, `rw_speech_*`) into `dataset/pendant_wakeword/negative/` with zero eval overlap
 - [x] 146. Update `scripts/train_pendant_wakeword.py` (preserve `#ifdef ARDUINO`/`300.0f`/`0.85f` in `wakeword_model.h`, positive SNR mixing over chatter/chaos/music, `5,500` babble/music-speech mixes, Pass 2 hard-negative mining) and retrain `PhoneticWakeWordNetV2` on RTX 5060 Ti GPU
 - [x] 147. Re-benchmark (`14 -> 2` un-gated, `16 -> 3` sim triggers across `120.9 min`; `179/179` user recall), verify `compile_pendant.py` (`0` errors) and `./gradlew testDebugUnitTest assembleDebug` (`BUILD SUCCESSFUL`), update `context.md`/`tasks.md`, commit & push
+
+## Continuous Dictation ("Friday, listen" / "Friday, stop") Fix & Live ADB Verification
+
+- [x] 148. Fix `friday_jni.cpp` long-form Whisper params (`no_context = true`, `no_timestamps = true`, `temperature_inc = 0.2f`, `max_tokens = 256`) to stop `". . . . Bye!"` dot-repetition hallucinations
+- [x] 149. Guard `dictation_start` & `dictation_stop` in `PostClassificationValidator.kt` so bare `"Friday."` never falsely triggers continuous dictation
+- [x] 150. Fix `FridayService.kt`, `WakeWordDetector.kt`, `DictationAudioProcessor.kt`, and `FridayBleWearableManager.kt` dictation bugs: sequential GATT write queue (`onCharacteristicWrite`), `beginManualDictationStop()` preserving buffered audio across `0x03`, `try/finally` `isFinalizingDictation` guard, VAD-based utterance segmentation, live overlay previews, and phone-side `PhoneticWakeWordNetV2` + Whisper `"Friday, stop"` detection on the incoming BLE audio stream
+- [x] 151. Fix `FridayService.kt` phone-mic continuous dictation auto-restart on `SpeechToTextHelper` silence/no-match errors and add unit tests in `RoutineAndReminderTest.kt`
+- [x] 152. Run `./gradlew testDebugUnitTest assembleDebug`, install APK onto connected Galaxy S24 via `adb install -r`, verify `"Friday, listen"` + `"Friday, stop"` live via `adb logcat` (`71` words transcribed & saved cleanly), update `context.md` & `tasks.md`, commit and push to `origin/main`

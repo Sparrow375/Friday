@@ -173,5 +173,46 @@ class RoutineAndReminderTest {
         )
         assertEquals("dictation_start", listen.intent)
         assertEquals(false, listen.routeToLlm)
+
+        val listenWithPunct = PostClassificationValidator.validateRules(
+            intent = "unknown",
+            confidence = 0.20f,
+            preprocessed = InputPreprocessor.preprocess("Friday, listen.")
+        )
+        assertEquals("dictation_start", listenWithPunct.intent)
+        assertEquals(false, listenWithPunct.routeToLlm)
+
+        val bareFriday = PostClassificationValidator.validateRules(
+            intent = "dictation_start",
+            confidence = 0.80f,
+            preprocessed = InputPreprocessor.preprocess("Friday.")
+        )
+        assertEquals("unknown", bareFriday.intent)
+        assertEquals(true, bareFriday.routeToLlm)
+    }
+
+    @Test
+    fun `dictation audio segmentation and stop command cleanup work cleanly`() {
+        // 10s buffer: silence (0..3s), utterance 1 (3..5s), silence (5..7.5s), utterance 2 (7.5..9s), silence (9..10s)
+        val audio = FloatArray(160_000)
+        for (i in 48_000 until 80_000) {
+            audio[i] = kotlin.math.sin(i * 0.1f) * 0.05f
+        }
+        for (i in 120_000 until 144_000) {
+            audio[i] = kotlin.math.sin(i * 0.13f) * 0.04f
+        }
+
+        val utterances = com.friday.assistant.audio.DictationAudioProcessor.segmentSpeechUtterances(audio)
+        assertEquals(2, utterances.size)
+
+        assertEquals("Testing.", com.friday.assistant.audio.DictationAudioProcessor.cleanDictationSegment(". Testing. ."))
+        assertEquals("", com.friday.assistant.audio.DictationAudioProcessor.cleanDictationSegment(". . . . . Bye!"))
+        assertEquals(true, com.friday.assistant.audio.DictationAudioProcessor.isDictationStopCommand("Friday, stop."))
+        assertEquals(true, com.friday.assistant.audio.DictationAudioProcessor.isDictationStopCommand("please stop listening"))
+        assertEquals(false, com.friday.assistant.audio.DictationAudioProcessor.isDictationStopCommand("on Friday we meet"))
+        assertEquals(
+            "Testing one two three.",
+            com.friday.assistant.audio.DictationAudioProcessor.stripTrailingDictationStop("Testing one two three. Friday, stop.")
+        )
     }
 }

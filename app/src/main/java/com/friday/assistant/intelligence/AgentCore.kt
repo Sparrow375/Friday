@@ -136,7 +136,7 @@ class AgentCore(
         //    Web search is strictly locked to explicit queries containing the word 'search'.
         if (matchedIntent == "dictation_start" ||
             Regex("\\b(listen to this|start listening|start dictation|dictate this|transcribe this|take dictation)\\b").containsMatchIn(cleanQuery) ||
-            Regex("^(?:friday\\s+)?listen(?:\\s+please)?$").matches(cleanQuery)
+            Regex("^(?:friday[,\\s]+)?listen(?:\\s+please)?[.!?]*$").matches(cleanQuery)
         ) {
             return QueryResult("Listening continuously...", isFastTool = false, shouldStartDictation = true)
         }

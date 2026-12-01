@@ -83,6 +83,7 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
     private lateinit var audioCaptureManager: com.friday.assistant.audio.AudioCaptureManager
     private lateinit var speechToTextHelper: SpeechToTextHelper
     private var wakeWordDetector: com.friday.assistant.audio.WakeWordDetector? = null
+    private var dictationStopDetector: com.friday.assistant.audio.WakeWordDetector? = null
     private var bleWearableManager: com.friday.assistant.ble.FridayBleWearableManager? = null
     
     private var overlayManager: OverlayManager? = null
@@ -126,7 +127,16 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         speechToTextHelper = SpeechToTextHelper(
             context = this,
             onTranscriptUpdate = { text ->
-                overlayManager?.updateState(pipelineState.value, "Listening...", trans = text)
+                if (isContinuousDictationActive) {
+                    val existing = synchronized(dictationTranscriptParts) {
+                        dictationTranscriptParts.joinToString(" ")
+                    }.trim()
+                    val combined = listOf(existing, text).filter { it.isNotBlank() }.joinToString(" ")
+                    val preview = if (combined.length > 240) "...${combined.takeLast(240)}" else combined
+                    overlayManager?.updateState(pipelineState.value, "Listening (Dictation)", trans = preview)
+                } else {
+                    overlayManager?.updateState(pipelineState.value, "Listening...", trans = text)
+                }
             },
             onFinalResult = { finalResult ->
                 launchAgentQuery(finalResult)
@@ -137,6 +147,17 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
                 }
             },
             onStateChanged = { state ->
+                if (isContinuousDictationActive) {
+                    if (state == PipelineState.IDLE) {
+                        serviceScope.launch {
+                            kotlinx.coroutines.delay(150L)
+                            if (isContinuousDictationActive) {
+                                speechToTextHelper.startListening()
+                            }
+                        }
+                    }
+                    return@SpeechToTextHelper
+                }
                 transitionToState(state)
             },
             onEarlyCommit = { _ -> /* Activates fast deterministic command early-commit */ }
@@ -166,7 +187,9 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
 
         // 6. Observe agent updates to keep overlay text in sync
         agentCore.agentStatusFlow.onEach { statusText ->
-            overlayManager?.updateState(pipelineState.value, statusText)
+            if (!isContinuousDictationActive && !isDictationProcessing) {
+                overlayManager?.updateState(pipelineState.value, statusText)
+            }
         }.launchIn(serviceScope)
 
         // 7. Setup Two-Stage Neural Wake Word Detector
@@ -175,6 +198,9 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
             serviceScope.launch {
                 onWakeWordTriggered()
             }
+        }
+        dictationStopDetector = com.friday.assistant.audio.WakeWordDetector(this, modelManager) {
+            onDictationWakeWordDetected()
         }
 
         // 8. Setup BLE Wearable Manager (Seeed Studio XIAO nRF52840 Sense)
@@ -192,8 +218,14 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
                 onWearableAudioCommandReceived(audioSamples)
             }
             onDictationFinished = { fullAudio ->
-                serviceScope.launch(Dispatchers.Default) {
-                    processFullDictationAudio(fullAudio, speakConfirmation = true)
+                if (isFinalizingDictation || isDictationProcessing) {
+                    com.friday.assistant.core.FridayLogger.d(TAG, "Ignoring onDictationFinished — finalization already in progress")
+                } else {
+                    isContinuousDictationActive = false
+                    dictationStopDetector?.stopListening()
+                    serviceScope.launch(Dispatchers.Default) {
+                        processFullDictationAudio(fullAudio, speakConfirmation = true)
+                    }
                 }
             }
             onDictationSegmentReady = { segment ->
@@ -454,7 +486,13 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         }
 
         if (isContinuousDictationActive) {
-            if (Regex("\\b(stop|done|finish|end|save)\\b").containsMatchIn(cleanQuery.lowercase())) {
+            if (com.friday.assistant.audio.DictationAudioProcessor.isDictationStopCommand(cleanQuery) ||
+                Regex("\\b(stop|done|finish|end|save)\\b").containsMatchIn(cleanQuery.lowercase())
+            ) {
+                val remainder = com.friday.assistant.audio.DictationAudioProcessor.stripTrailingDictationStop(cleanQuery)
+                if (remainder.isNotBlank() && !com.friday.assistant.audio.DictationAudioProcessor.isDictationStopCommand(remainder)) {
+                    appendDictationSnippet(remainder)
+                }
                 finalizeContinuousDictation(speakConfirmation = true)
             } else {
                 appendDictationSnippet(cleanQuery)
@@ -770,6 +808,7 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
 
         stopWakeWordListening()
         wakeWordDetector?.shutdown()
+        dictationStopDetector?.shutdown()
         bleWearableManager?.setEnabled(false)
         speechToTextHelper.destroy()
         overlayManager?.destroyOverlay()
@@ -804,9 +843,70 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
     private var isContinuousDictationActive = false
     @Volatile
     private var isDictationProcessing = false
+    @Volatile
+    private var isFinalizingDictation = false
+    @Volatile
+    private var isDictationStopCheckPending = false
     private val dictationTranscriptParts = java.util.Collections.synchronizedList(mutableListOf<String>())
-    private val dictationJobMutex = kotlinx.coroutines.sync.Mutex()
-    private var lastDictationJob: kotlinx.coroutines.Job? = null
+    private val dictationRingCapacity = 72_000 // 4.5s @ 16kHz rolling tail for "Friday, stop" detection
+    private val dictationRollingRing = FloatArray(dictationRingCapacity)
+    private var dictationRollingWriteIdx = 0
+    private var dictationRollingCount = 0
+    private val dictationRingLock = Any()
+    private val dictationPreviewChunks = java.util.ArrayList<FloatArray>()
+    private var dictationPreviewSamples = 0
+    private var dictationPreviewJob: kotlinx.coroutines.Job? = null
+    private var dictationStopCheckJob: kotlinx.coroutines.Job? = null
+
+    private fun resetDictationStreamBuffers() {
+        dictationPreviewJob?.cancel()
+        dictationPreviewJob = null
+        dictationStopCheckJob?.cancel()
+        dictationStopCheckJob = null
+        isDictationStopCheckPending = false
+        synchronized(dictationRingLock) {
+            dictationRollingWriteIdx = 0
+            dictationRollingCount = 0
+            dictationPreviewChunks.clear()
+            dictationPreviewSamples = 0
+        }
+    }
+
+    private fun appendToDictationRollingRing(samples: FloatArray) {
+        synchronized(dictationRingLock) {
+            for (s in samples) {
+                dictationRollingRing[dictationRollingWriteIdx] = s
+                dictationRollingWriteIdx = (dictationRollingWriteIdx + 1) % dictationRingCapacity
+                if (dictationRollingCount < dictationRingCapacity) {
+                    dictationRollingCount++
+                }
+            }
+        }
+    }
+
+    private fun snapshotDictationRollingTail(maxSamples: Int): FloatArray {
+        synchronized(dictationRingLock) {
+            val count = kotlin.math.min(maxSamples, dictationRollingCount)
+            if (count <= 0) return FloatArray(0)
+            val out = FloatArray(count)
+            val startIdx = (dictationRollingWriteIdx - count + dictationRingCapacity) % dictationRingCapacity
+            for (i in 0 until count) {
+                out[i] = dictationRollingRing[(startIdx + i) % dictationRingCapacity]
+            }
+            return out
+        }
+    }
+
+    private suspend fun ensureWhisperModelLoaded(): com.friday.assistant.core.native.WhisperEngine? {
+        val whisperEngine = FridayApplication.whisperEngine
+        if (!whisperEngine.isModelLoaded()) {
+            val whisperPath = modelManager.getWhisperModelPath()
+            if (java.io.File(whisperPath).exists()) {
+                whisperEngine.loadModel(whisperPath)
+            }
+        }
+        return if (whisperEngine.isModelLoaded()) whisperEngine else null
+    }
 
     private fun currentDictationPreview(): String {
         val full = synchronized(dictationTranscriptParts) {
@@ -834,6 +934,45 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun onDictationWakeWordDetected() {
+        if (!isContinuousDictationActive || isDictationStopCheckPending) return
+        isDictationStopCheckPending = true
+        com.friday.assistant.core.FridayLogger.i(TAG, "Dictation stream wake-word ('Friday') detected — checking for stop command...")
+
+        dictationStopCheckJob?.cancel()
+        dictationStopCheckJob = serviceScope.launch(Dispatchers.Default) {
+            try {
+                // Keep streaming uninterrupted while trailing words (e.g. "stop") arrive over BLE
+                kotlinx.coroutines.delay(1500L)
+                if (!isContinuousDictationActive) return@launch
+
+                // Cancel any preview Whisper call so the stop-check runs immediately
+                FridayApplication.whisperEngine.abortTranscription()
+                dictationPreviewJob?.cancel()
+
+                val tailAudio = snapshotDictationRollingTail(60_800) // ~3.8s
+                if (tailAudio.size < 16000) return@launch
+
+                val whisperEngine = ensureWhisperModelLoaded() ?: return@launch
+                val prepared = preprocessPendantAudio(tailAudio)
+                val raw = whisperEngine.transcribe(prepared, initialPrompt = null, isLongForm = false).trim()
+                val clean = com.friday.assistant.audio.DictationAudioProcessor.cleanDictationSegment(raw)
+                com.friday.assistant.core.FridayLogger.i(TAG, "Dictation wake-tail transcript: '$clean' (raw='$raw')")
+
+                if (isContinuousDictationActive &&
+                    com.friday.assistant.audio.DictationAudioProcessor.isDictationStopCommand(clean)
+                ) {
+                    com.friday.assistant.core.FridayLogger.i(TAG, "★ Voice stop command confirmed during dictation: '$clean'")
+                    serviceScope.launch(Dispatchers.Main) {
+                        finalizeContinuousDictation(speakConfirmation = true, trimTailSamples = 28_000)
+                    }
+                }
+            } finally {
+                isDictationStopCheckPending = false
+            }
+        }
+    }
+
     private fun startContinuousDictation() {
         val bleConnected = bleWearableManager?.connectionState?.value ==
             com.friday.assistant.ble.FridayBleWearableManager.ConnectionState.CONNECTED
@@ -841,6 +980,7 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         isPendantWakeActive = false
         pendantWakeTimeoutJob?.cancel()
         dictationTranscriptParts.clear()
+        resetDictationStreamBuffers()
 
         overlayManager?.show()
         transitionToState(
@@ -850,6 +990,7 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         )
 
         if (bleConnected) {
+            dictationStopDetector?.startListening()
             bleWearableManager?.setContinuousDictationMode(true)
             bleWearableManager?.sendControlByte(0x11)
         } else {
@@ -866,6 +1007,7 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         val bleConnected = bleWearableManager?.connectionState?.value ==
             com.friday.assistant.ble.FridayBleWearableManager.ConnectionState.CONNECTED
         if (bleConnected) {
+            dictationStopDetector?.startListening()
             bleWearableManager?.setContinuousDictationMode(true)
             bleWearableManager?.sendControlByte(0x11)
         } else {
@@ -878,36 +1020,65 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         )
     }
 
-    private suspend fun finalizeContinuousDictation(speakConfirmation: Boolean) {
-        com.friday.assistant.core.FridayLogger.i(TAG, "Finalizing continuous dictation mode...")
-        bleWearableManager?.sendControlByte(0x12)
-        bleWearableManager?.setContinuousDictationMode(false)
-        pendantWakeTimeoutJob?.cancel()
-        isPendantWakeActive = false
-        isContinuousDictationActive = false
+    private suspend fun finalizeContinuousDictation(speakConfirmation: Boolean, trimTailSamples: Int = 0) {
+        if (isFinalizingDictation || isDictationProcessing) return
+        isFinalizingDictation = true
+        try {
+            com.friday.assistant.core.FridayLogger.i(TAG, "Finalizing continuous dictation mode (trimTail=$trimTailSamples)...")
 
-        transitionToState(
-            PipelineState.THINKING,
-            statusMessage = "Transcribing recording...",
-            transcriptText = "Processing recorded audio..."
-        )
-        overlayManager?.updateState(
-            PipelineState.THINKING,
-            "Transcribing recording...",
-            trans = "Processing full recorded audio with Whisper...",
-            resp = ""
-        )
+            isContinuousDictationActive = false
+            isPendantWakeActive = false
+            isDictationStopCheckPending = false
+            pendantWakeTimeoutJob?.cancel()
+            dictationStopDetector?.stopListening()
+            FridayApplication.whisperEngine.abortTranscription()
+            dictationPreviewJob?.cancel()
+            dictationStopCheckJob?.cancel()
+            resetDictationStreamBuffers()
 
-        // Drain any pending continuous audio from BLE wearable manager WITHOUT dispatching onCommandAudioReceived
-        val fullAudio = bleWearableManager?.finalizeAudioStream(dispatchCallback = false) ?: FloatArray(0)
-        if (fullAudio.isNotEmpty()) {
-            processFullDictationAudio(fullAudio, speakConfirmation)
-        } else {
-            val fullTranscript = synchronized(dictationTranscriptParts) {
-                dictationTranscriptParts.joinToString(" ")
-            }.replace(Regex("\\s+"), " ").trim()
-            dictationTranscriptParts.clear()
-            saveAndAnnounceDictation(fullTranscript, speakConfirmation)
+            val bleConnected = bleWearableManager?.connectionState?.value ==
+                com.friday.assistant.ble.FridayBleWearableManager.ConnectionState.CONNECTED
+            if (bleConnected) {
+                // Keep continuousDictationMode true and suppress 0x03/IDLE callbacks while 0x12 flushes
+                // so the accumulated audio buffer stays intact for finalizeAudioStream(dispatchCallback = false).
+                bleWearableManager?.beginManualDictationStop()
+                bleWearableManager?.sendControlByte(0x12)
+                // Brief yield so the pendant drains its final buffered frames before closing the accumulator
+                kotlinx.coroutines.delay(180L)
+            } else {
+                bleWearableManager?.setContinuousDictationMode(false)
+                speechToTextHelper.onIdle()
+            }
+
+            transitionToState(
+                PipelineState.THINKING,
+                statusMessage = "Transcribing recording...",
+                transcriptText = "Processing recorded audio..."
+            )
+            overlayManager?.updateState(
+                PipelineState.THINKING,
+                "Transcribing recording...",
+                trans = "Processing full recorded audio with Whisper...",
+                resp = ""
+            )
+
+            // Drain any pending continuous audio from BLE wearable manager WITHOUT dispatching onCommandAudioReceived
+            var fullAudio = bleWearableManager?.finalizeAudioStream(dispatchCallback = false) ?: FloatArray(0)
+            if (trimTailSamples > 0 && fullAudio.size > trimTailSamples + 8000) {
+                fullAudio = fullAudio.copyOfRange(0, fullAudio.size - trimTailSamples)
+            }
+            if (fullAudio.isNotEmpty()) {
+                processFullDictationAudio(fullAudio, speakConfirmation)
+            } else {
+                val rawJoined = synchronized(dictationTranscriptParts) {
+                    dictationTranscriptParts.joinToString(" ")
+                }.replace(Regex("\\s+"), " ").trim()
+                val fullTranscript = com.friday.assistant.audio.DictationAudioProcessor.stripTrailingDictationStop(rawJoined)
+                dictationTranscriptParts.clear()
+                saveAndAnnounceDictation(fullTranscript, speakConfirmation)
+            }
+        } finally {
+            isFinalizingDictation = false
         }
     }
 
@@ -926,11 +1097,15 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
             }
 
             val totalSeconds = audioSamples.size / 16000
-            com.friday.assistant.core.FridayLogger.i(TAG, "Starting full dictation transcription on ${audioSamples.size} samples (~${totalSeconds}s)")
+            val utterances = com.friday.assistant.audio.DictationAudioProcessor.segmentSpeechUtterances(audioSamples)
+            com.friday.assistant.core.FridayLogger.i(
+                TAG,
+                "Starting full dictation transcription on ${audioSamples.size} samples (~${totalSeconds}s), segmented into ${utterances.size} utterances"
+            )
             transitionToState(
                 PipelineState.THINKING,
                 statusMessage = "Transcribing recording...",
-                transcriptText = "Transcribing full audio recording (~${totalSeconds}s)..."
+                transcriptText = "Transcribing ${utterances.size} speech segments (~${totalSeconds}s)..."
             )
             overlayManager?.updateState(
                 PipelineState.THINKING,
@@ -939,15 +1114,8 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
                 resp = ""
             )
 
-            val whisperEngine = FridayApplication.whisperEngine
-            if (!whisperEngine.isModelLoaded()) {
-                val whisperPath = modelManager.getWhisperModelPath()
-                if (java.io.File(whisperPath).exists()) {
-                    whisperEngine.loadModel(whisperPath)
-                }
-            }
-
-            if (!whisperEngine.isModelLoaded()) {
+            val whisperEngine = ensureWhisperModelLoaded()
+            if (whisperEngine == null) {
                 com.friday.assistant.core.FridayLogger.e(TAG, "Whisper model unavailable for dictation transcription")
                 val errMsg = "Could not transcribe recording: speech model not loaded."
                 if (speakConfirmation) speakResponse(errMsg)
@@ -958,42 +1126,25 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
                 return
             }
 
-            // Multi-window transcription for long audio sessions (e.g. interviews / lectures)
-            // Whisper processes ~25s windows without risk of memory pressure or sequence truncation
-            val windowSize = 400_000 // 25 seconds @ 16kHz
             val transcripts = mutableListOf<String>()
-            var start = 0
-            val totalLen = audioSamples.size
-            var windowIndex = 0
-
-            while (start < totalLen) {
-                val end = kotlin.math.min(start + windowSize, totalLen)
-                val chunk = audioSamples.copyOfRange(start, end)
-                val prepared = preprocessPendantAudio(chunk)
-
-                // DC-removed AC Peak check to skip long silent gaps
-                var sum = 0.0
-                for (s in prepared) sum += s
-                val mean = (sum / prepared.size).toFloat()
-                var maxPeak = 0.0f
-                for (s in prepared) {
-                    val abs = kotlin.math.abs(s - mean)
-                    if (abs > maxPeak) maxPeak = abs
+            for ((idx, utterance) in utterances.withIndex()) {
+                overlayManager?.updateState(
+                    PipelineState.THINKING,
+                    "Transcribing (${idx + 1}/${utterances.size})...",
+                    trans = transcripts.joinToString(" ").ifBlank { "Transcribing speech..." },
+                    resp = ""
+                )
+                val prepared = preprocessPendantAudio(utterance)
+                val rawSegment = whisperEngine.transcribe(prepared, initialPrompt = null, isLongForm = true).trim()
+                val clean = com.friday.assistant.audio.DictationAudioProcessor.cleanDictationSegment(rawSegment)
+                if (clean.isNotBlank()) {
+                    transcripts.add(clean)
+                    com.friday.assistant.core.FridayLogger.i(TAG, "[Dictation segment $idx/${utterances.size}] '$clean'")
                 }
-
-                if (maxPeak >= 0.002f) {
-                    val rawSegment = whisperEngine.transcribe(prepared, buildWhisperInitialPrompt(), isLongForm = true).trim()
-                    val clean = cleanAndValidateTranscript(rawSegment, isPartial = false)
-                    if (clean.isNotBlank()) {
-                        transcripts.add(clean)
-                        com.friday.assistant.core.FridayLogger.i(TAG, "[Dictation segment $windowIndex] '$clean'")
-                    }
-                }
-                start += windowSize
-                windowIndex++
             }
 
-            val fullTranscript = transcripts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+            val joined = transcripts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+            val fullTranscript = com.friday.assistant.audio.DictationAudioProcessor.stripTrailingDictationStop(joined)
             saveAndAnnounceDictation(fullTranscript, speakConfirmation)
         } finally {
             isDictationProcessing = false
@@ -1133,7 +1284,60 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         val normalizedAmp = (rms * 14.0f).coerceIn(0.08f, 1.0f)
         overlayManager?.updateAmplitude(normalizedAmp)
 
-        if (isContinuousDictationActive && !isPendantWakeActive) return
+        if (isContinuousDictationActive && !isPendantWakeActive) {
+            appendToDictationRollingRing(chunkSamples)
+            dictationStopDetector?.feedFloatStream(chunkSamples)
+
+            var previewSnapshot: FloatArray? = null
+            synchronized(dictationRingLock) {
+                dictationPreviewChunks.add(chunkSamples)
+                dictationPreviewSamples += chunkSamples.size
+                if (dictationPreviewSamples >= 72_000 &&
+                    dictationPreviewJob?.isActive != true &&
+                    !isDictationStopCheckPending
+                ) {
+                    val out = FloatArray(dictationPreviewSamples)
+                    var pos = 0
+                    for (arr in dictationPreviewChunks) {
+                        System.arraycopy(arr, 0, out, pos, arr.size)
+                        pos += arr.size
+                    }
+                    dictationPreviewChunks.clear()
+                    dictationPreviewSamples = 0
+                    previewSnapshot = out
+                }
+            }
+
+            val toPreview = previewSnapshot
+            if (toPreview != null) {
+                dictationPreviewJob = serviceScope.launch(Dispatchers.Default) {
+                    val utterances = com.friday.assistant.audio.DictationAudioProcessor.segmentSpeechUtterances(toPreview)
+                    if (utterances.isEmpty()) return@launch
+                    val whisperEngine = ensureWhisperModelLoaded() ?: return@launch
+                    val parts = mutableListOf<String>()
+                    for (utt in utterances) {
+                        if (!isContinuousDictationActive || isDictationStopCheckPending) return@launch
+                        if (utt.size < 6400) continue
+                        val prepared = preprocessPendantAudio(utt)
+                        val raw = whisperEngine.transcribe(prepared, initialPrompt = null, isLongForm = false).trim()
+                        val clean = com.friday.assistant.audio.DictationAudioProcessor.cleanDictationSegment(raw)
+                        if (clean.isNotBlank()) parts.add(clean)
+                    }
+                    val snippet = parts.joinToString(" ").trim()
+                    if (snippet.isBlank() || !isContinuousDictationActive) return@launch
+
+                    if (com.friday.assistant.audio.DictationAudioProcessor.isDictationStopCommand(snippet)) {
+                        com.friday.assistant.core.FridayLogger.i(TAG, "★ Voice stop command detected in dictation preview: '$snippet'")
+                        serviceScope.launch(Dispatchers.Main) {
+                            finalizeContinuousDictation(speakConfirmation = true, trimTailSamples = 40_000)
+                        }
+                    } else {
+                        appendDictationSnippet(snippet)
+                    }
+                }
+            }
+            return
+        }
 
         streamingAudioBuffer.add(chunkSamples)
 
@@ -1177,16 +1381,19 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
     }
 
     private fun onWearableAudioCommandReceived(audioSamples: FloatArray) {
+        if (!isPendantWakeActive || isFinalizingDictation || isDictationProcessing) {
+            com.friday.assistant.core.FridayLogger.w(
+                TAG,
+                "Ignoring wearable audio command — wakeActive=$isPendantWakeActive, dictating=$isContinuousDictationActive, finalizing=$isFinalizingDictation, processing=$isDictationProcessing"
+            )
+            return
+        }
         // Immediately abort any in-flight partial Whisper pass so final transcription never blocks on mutex
         FridayApplication.whisperEngine.abortTranscription()
         partialWhisperJob?.cancel()
         pendantWakeTimeoutJob?.cancel()
         streamingAudioBuffer.clear()
 
-        if (!isPendantWakeActive) {
-            com.friday.assistant.core.FridayLogger.w(TAG, "Ignoring wearable audio command — wake word was not active")
-            return
-        }
         val partialFallback = lastPartialTranscript
         lastPartialTranscript = ""
         isPendantWakeActive = false

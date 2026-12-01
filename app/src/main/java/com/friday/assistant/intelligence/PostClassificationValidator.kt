@@ -90,7 +90,7 @@ object PostClassificationValidator {
                 finalConfidence = maxOf(finalConfidence, 0.92f)
             }
             Regex("\\b(listen to this|start listening|start dictation|dictate this|transcribe this|take dictation)\\b").containsMatchIn(originalTextLower) ||
-                Regex("^(?:friday\\s+)?listen(?:\\s+please)?$").matches(originalTextLower) -> {
+                Regex("^(?:friday[,\\s]+)?listen(?:\\s+please)?[.!?]*$").matches(originalTextLower) -> {
                 finalIntent = "dictation_start"
                 finalConfidence = maxOf(finalConfidence, 0.96f)
                 routeToLlm = false
@@ -219,6 +219,18 @@ object PostClassificationValidator {
             val hasExplicitCallVerb = originalTextLower.contains(Regex("\\b(call|dial)\\b"))
             if (!hasExplicitCallVerb) {
                 logWarn("SAFETY BLOCK: Suppressing false call_contact intent for '${preprocessed.originalText}' - no explicit 'call' or 'dial' verb detected!")
+                finalIntent = "unknown"
+                finalConfidence = 0.0f
+                routeToLlm = true
+            }
+        }
+
+        // 4b. Strict Dictation Guard: require an explicit listen/dictate/transcribe cue (never bare "Friday.")
+        if (finalIntent == "dictation_start") {
+            val hasDictationCue = Regex("\\b(listen|dictate|dictation|transcribe|transcription|take\\s+notes?|record)\\b")
+                .containsMatchIn(originalTextLower)
+            if (!hasDictationCue) {
+                logWarn("SAFETY BLOCK: Suppressing false dictation_start intent for '${preprocessed.originalText}' - no listen/dictation cue detected!")
                 finalIntent = "unknown"
                 finalConfidence = 0.0f
                 routeToLlm = true
