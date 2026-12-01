@@ -969,5 +969,7 @@ The project uses a clean package namespace `com.friday.assistant`:
                 - `app/src/main/java/com/friday/assistant/intelligence/PostClassificationValidator.kt` & `AgentCore.kt`: Added strict `dictation_start` cue guard (rejecting bare `"Friday."`) and punctuation-tolerant `"Friday, listen."` match.
                 - `app/src/test/java/com/friday/assistant/intelligence/RoutineAndReminderTest.kt`: Added unit tests for dictation validation, VAD utterance segmentation, punctuation cleanup, and stop-command stripping.
               - **Verification**: `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL in 20s`, all unit tests passed), installed on Galaxy S24 (`RZCX521P60R`) via `adb install -r`, and verified live via `adb logcat` (`"Friday, listen"` -> `52.9s` stream -> `"Friday, stop."` auto-stopped -> `4` VAD utterances -> `71` words transcribed & saved cleanly).
+            - **Silent Unmatched Voice Command Fallback (December 2026 - Part 39)**:
+              - Updated `AgentCore.processQuery()` unmatched fallback to return `shouldDismissOverlay = true`, so `FridayService` immediately dismisses the overlay and returns to `IDLE` without speaking `"I couldn't match a device command for that..."` on false triggers, while chat UI (`FridayViewModel`) still displays the fallback hint for typed queries.
 
 

@@ -208,7 +208,8 @@ class AgentCore(
             } else {
                 "I didn't recognize that command. Say 'search ...' if you want me to search the web."
             },
-            false
+            isFastTool = false,
+            shouldDismissOverlay = true
         )
     }
 
