@@ -192,3 +192,10 @@
 - [x] 141. Fix silent BLE `0x11` control byte drop causing `"No speech was captured"` in `FridayBleWearableManager.kt` (`WRITE_TYPE_NO_RESPONSE` -> `WRITE_TYPE_DEFAULT` matching `CHR_PROPS_WRITE`), added `CHR_PROPS_WRITE_WO_RESP` in `xiao_friday_pendant.ino`, and restored phone-mic restart fallback in `resumeContinuousDictationOnPendant()`
 - [x] 142. Verify firmware (`compile_pendant.py`) & Android (`testDebugUnitTest assembleDebug`), update docs, commit & push
 - [x] 143. Fix missing Nearby Devices / Bluetooth runtime permission prompt (`AndroidManifest.xml` `neverForLocation` flag + `maxSdkVersion="30"` on legacy BT, `FridayViewModel.kt` `hasBluetooth` + `onBluetoothPermissionsUpdated`, `SettingsScreen.kt` `"Nearby Devices (Bluetooth)"` row + toggle/rescan launcher, `MainActivity.kt` startup request)
+
+## Real-World Wake-Word False-Positive Stress Test & Hardening Retrain
+
+- [x] 144. Build real-world false-positive stress test (`scripts/test_realworld_false_positives.py`) across 19 unseen categories (`120.9 min`: DEMAND chatter/crowds/chaos, MUSAN noise, ESC-50, GTZAN music, LibriSpeech speech, multi-speaker babble, speech-on-music) and confirm hypothesis (**14** un-gated / **16** firmware-sim false triggers)
+- [x] 145. Collect `1,902` strictly disjoint real-world negative clips (`scripts/collect_realworld_negatives.py` -> `rw_chatter_*`, `rw_chaos_*`, `rw_music_*`, `rw_speech_*`) into `dataset/pendant_wakeword/negative/` with zero eval overlap
+- [x] 146. Update `scripts/train_pendant_wakeword.py` (preserve `#ifdef ARDUINO`/`300.0f`/`0.85f` in `wakeword_model.h`, positive SNR mixing over chatter/chaos/music, `5,500` babble/music-speech mixes, Pass 2 hard-negative mining) and retrain `PhoneticWakeWordNetV2` on RTX 5060 Ti GPU
+- [x] 147. Re-benchmark (`14 -> 2` un-gated, `16 -> 3` sim triggers across `120.9 min`; `179/179` user recall), verify `compile_pendant.py` (`0` errors) and `./gradlew testDebugUnitTest assembleDebug` (`BUILD SUCCESSFUL`), update `context.md`/`tasks.md`, commit & push

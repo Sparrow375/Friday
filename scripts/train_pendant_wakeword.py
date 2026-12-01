@@ -313,7 +313,9 @@ def export_cpp_header(model, filepath: Path):
 #ifndef WAKEWORD_MODEL_H
 #define WAKEWORD_MODEL_H
 
+#ifdef ARDUINO
 #include <Arduino.h>
+#endif
 #include <math.h>
 #include <stdint.h>
 
@@ -719,7 +721,7 @@ static inline float predictWakeWordScoreCircular(const short* circBuffer, int he
         if (val > acMaxAbs) acMaxAbs = val;
     }
 
-    if (acMaxAbs < 240.0f) {
+    if (acMaxAbs < 300.0f) {
         return 0.0f;
     }
 
@@ -742,7 +744,7 @@ static inline float predictWakeWordScore(const short* audio24k) {
         if (val > acMaxAbs) acMaxAbs = val;
     }
 
-    if (acMaxAbs < 240.0f) {
+    if (acMaxAbs < 300.0f) {
         return 0.0f;
     }
 
@@ -752,7 +754,7 @@ static inline float predictWakeWordScore(const short* audio24k) {
     return forwardCnn();
 }
 
-static inline bool isWakeWordDetected(const short* audio24k, float threshold = 0.70f) {
+static inline bool isWakeWordDetected(const short* audio24k, float threshold = 0.85f) {
     return predictWakeWordScore(audio24k) >= threshold;
 }
 
@@ -842,6 +844,24 @@ def main():
     raw_synth_neg = [load_wav(f) for f in synth_neg_files]
     holdout_tts = [load_wav(f) for f in holdout_tts_files]
 
+    # 3b. Load Real-World Disjoint Negative Clips (Chatter, Chaos, Multi-Genre Music, Diverse Talking)
+    def split_rw(pattern, train_ratio=0.85):
+        files = sorted(list(NEG_DIR.glob(pattern)))
+        if not files:
+            return [], []
+        cut = max(1, int(len(files) * train_ratio))
+        return [load_wav(f) for f in files[:cut]], [load_wav(f) for f in files[cut:]]
+
+    train_rw_chatter, ho_rw_chatter = split_rw("rw_chatter_*.wav")
+    train_rw_chaos, ho_rw_chaos = split_rw("rw_chaos_*.wav")
+    train_rw_music, ho_rw_music = split_rw("rw_music_*.wav")
+    train_rw_speech, ho_rw_speech = split_rw("rw_speech_*.wav")
+    print(f"\nReal-World Negatives Loaded (85% Train / 15% Internal Val):")
+    print(f"  rw_chatter: {len(train_rw_chatter)} train | {len(ho_rw_chatter)} val")
+    print(f"  rw_chaos:   {len(train_rw_chaos)} train | {len(ho_rw_chaos)} val")
+    print(f"  rw_music:   {len(train_rw_music)} train | {len(ho_rw_music)} val")
+    print(f"  rw_speech:  {len(train_rw_speech)} train | {len(ho_rw_speech)} val")
+
     # 4. Contiguous-Block Split of Continuous Ambient/Music Recordings (1.5s gap prevents overlap!)
     raw_silence_files = sorted(list(Path("dataset/raw_recordings").glob("silence_continuous_*.wav")))
     train_music_slices = []
@@ -877,19 +897,19 @@ def main():
         jfk_holdout_chunks = [jfk_audio[i : i + TOTAL_SAMPLES] for i in range(0, len(jfk_audio) - TOTAL_SAMPLES + 1, 1280)]
         print(f"  JFK speech (100% UNSEEN): {len(jfk_holdout_chunks)} hold-out windows")
 
-    room_noise_pool = [n for n in (raw_user_noise + train_ambient_slices) if len(n) >= TOTAL_SAMPLES]
-    music_noise_pool = train_music_slices
+    room_noise_pool = [n for n in (raw_user_noise + train_ambient_slices + train_rw_chatter + train_rw_chaos) if len(n) >= TOTAL_SAMPLES]
+    music_noise_pool = train_music_slices + train_rw_music
 
     # ==================== Build Training Tensor Dataset ====================
     print("\nExtracting 32-Mel features for Training Partition...", flush=True)
     train_specs, train_labels = [], []
 
-    # A. Train Positives (45x SNR-calibrated & shift-wide augmentations)
-    print(f"  Augmenting {len(train_pos)} train 'Friday' clips (45x each with loud-music SNR & +/-400ms shift)...", flush=True)
+    # A. Train Positives (60x SNR-calibrated & shift-wide augmentations over music/chatter/chaos)
+    print(f"  Augmenting {len(train_pos)} train 'Friday' clips (60x each with loud-music/chatter/chaos SNR & +/-400ms shift)...", flush=True)
     for p in train_pos:
         train_specs.append(extract_log_mel_spectrogram(p))
         train_labels.append(1.0)
-        for _ in range(45):
+        for _ in range(60):
             aug = augment_positive(p, music_noise_pool, room_noise_pool)
             train_specs.append(extract_log_mel_spectrogram(aug))
             train_labels.append(1.0)
@@ -943,16 +963,29 @@ def main():
         train_specs.append(extract_log_mel_spectrogram(sn))
         train_labels.append(0.0)
 
-    # D. Hard Mixed Speech-on-Music + Multi-Speaker Babble Negatives (3,500 samples)
-    print("  Generating 3,500 hard mixed Speech-on-Music & Babble negatives...", flush=True)
-    all_neg_speech = speech_train_pool + raw_synth_neg + train_user_speech
-    all_bg_pool = music_noise_pool + train_ambient_slices
-    for _ in range(3500):
+    # D. Real-World Negatives (Chatter, Chaos, Music, Speech) + Hard Mixed Speech-on-Music & Babble
+    rw_all_train = train_rw_chatter + train_rw_chaos + train_rw_music + train_rw_speech
+    print(f"  Injecting {len(rw_all_train)} real-world negative clips (with 2x shift/gain augmentations)...", flush=True)
+    for rw in rw_all_train:
+        train_specs.append(extract_log_mel_spectrogram(rw))
+        train_labels.append(0.0)
+        for _ in range(2):
+            shift = random.randint(-4800, 4800)
+            sc = np.roll(rw, shift) if shift != 0 else rw.copy()
+            sc = sc * random.uniform(0.45, 1.75)
+            train_specs.append(extract_log_mel_spectrogram(sc.astype(np.float32)))
+            train_labels.append(0.0)
+
+    print("  Generating 5,500 hard mixed Speech-on-Music & Multi-Speaker Crowd Babble negatives...", flush=True)
+    all_neg_speech = speech_train_pool + raw_synth_neg + train_user_speech + train_rw_speech
+    all_bg_pool = music_noise_pool + train_ambient_slices + train_rw_chatter + train_rw_chaos
+    for _ in range(5500):
         sp = random.choice(all_neg_speech)
-        # Optional 2-speaker babble overlap (30%)
-        if random.random() < 0.30:
-            sp2 = random.choice(all_neg_speech)
-            sp = np.clip(sp * 0.7 + sp2 * random.uniform(0.4, 0.8), -1.0, 1.0)
+        # 2-to-4 speaker crowd babble overlap (45%)
+        if random.random() < 0.45:
+            for _ in range(random.randint(1, 3)):
+                sp2 = random.choice(all_neg_speech)
+                sp = np.clip(sp * 0.65 + np.roll(sp2, random.randint(-4000, 4000)) * random.uniform(0.35, 0.85), -1.0, 1.0)
         if all_bg_pool:
             bg = random.choice(all_bg_pool)
             mixed = mix_at_snr(sp, bg, random.uniform(-6.0, 15.0))
@@ -1022,24 +1055,34 @@ def main():
     ho_jfk_t = chunks_to_gated_tensor(jfk_holdout_chunks)
     ho_tts_t = chunks_to_gated_tensor(holdout_tts)
     ho_usp_t = chunks_to_gated_tensor(holdout_user_speech)
+    ho_rw_all = ho_rw_chatter + ho_rw_chaos + ho_rw_music + ho_rw_speech
+    ho_rw_t = chunks_to_gated_tensor(ho_rw_all)
+    if ho_rw_chatter:
+        ho_pos_chatter = [mix_at_snr(p, ho_rw_chatter[i % len(ho_rw_chatter)], 3.0) for i, p in enumerate(holdout_pos)]
+        ho_pos_chatter_t = chunks_to_gated_tensor(ho_pos_chatter)
+    else:
+        ho_pos_chatter_t = None
 
     print("\nUnseen Hold-Out Evaluation Sets:")
     print(f"  Hold-Out Clean 'Friday':    {len(holdout_pos)}")
     if ho_pos_music_t is not None:
         print(f"  Hold-Out Music+3dB 'Friday':{len(ho_pos_music_t)}")
+    if ho_pos_chatter_t is not None:
+        print(f"  Hold-Out Chatter+3dB 'Fri': {len(ho_pos_chatter_t)}")
     for k, v in ho_stream_tensors.items():
         print(f"  Hold-Out '{k}': {len(v) if v is not None else 0} active windows")
     print(f"  Hold-Out JFK Speech:        {len(ho_jfk_t) if ho_jfk_t is not None else 0} windows")
     print(f"  Hold-Out Unseen TTS Voices: {len(ho_tts_t) if ho_tts_t is not None else 0} windows")
+    print(f"  Hold-Out Real-World Mix:    {len(ho_rw_t) if ho_rw_t is not None else 0} windows")
 
     # ==================== Model, Loss & Training Loop ====================
     model = PhoneticWakeWordNetV2().to(device)
     print(f"PhoneticWakeWordNetV2 Parameters: {sum(p.numel() for p in model.parameters()):,}")
 
-    # Moderate pos_weight + Label Smoothing prevents over-confident false triggers
-    pos_weight = torch.tensor([1.8]).to(device)
+    # Balanced pos_weight + Label Smoothing prevents over-confident false triggers
+    pos_weight = torch.tensor([1.25]).to(device)
     criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
-    optimizer = optim.AdamW(model.parameters(), lr=0.002, weight_decay=2e-3)
+    optimizer = optim.AdamW(model.parameters(), lr=0.002, weight_decay=2.5e-3)
     epochs = 65
     scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
@@ -1076,13 +1119,19 @@ def main():
         model.eval()
         with torch.no_grad():
             pos_clean_scores = torch.sigmoid(model(ho_pos_clean_t).squeeze(1)).cpu().numpy()
-            pos_clean_rec = float(np.mean(pos_clean_scores >= 0.72))
+            pos_clean_rec = float(np.mean(pos_clean_scores >= 0.75))
 
             if ho_pos_music_t is not None:
                 pos_mus_scores = torch.sigmoid(model(ho_pos_music_t).squeeze(1)).cpu().numpy()
-                pos_mus_rec = float(np.mean(pos_mus_scores >= 0.70))
+                pos_mus_rec = float(np.mean(pos_mus_scores >= 0.72))
             else:
                 pos_mus_rec = pos_clean_rec
+
+            if ho_pos_chatter_t is not None:
+                pos_chat_scores = torch.sigmoid(model(ho_pos_chatter_t).squeeze(1)).cpu().numpy()
+                pos_chat_rec = float(np.mean(pos_chat_scores >= 0.72))
+            else:
+                pos_chat_rec = pos_clean_rec
 
             # Hold-out continuous music / TV / silence false triggers (single & 2-consecutive >= 0.85!)
             music_single_fa, music_consec2_fa, total_music_win = 0, 0, 0
@@ -1111,45 +1160,197 @@ def main():
             usp_scores = torch.sigmoid(model(ho_usp_t).squeeze(1)).cpu().numpy() if ho_usp_t is not None else np.array([])
             usp_fa = int(np.sum(usp_scores >= 0.75)) if len(usp_scores) else 0
 
+            rw_scores = torch.sigmoid(model(ho_rw_t).squeeze(1)).cpu().numpy() if ho_rw_t is not None else np.array([])
+            rw_fa = int(np.sum(rw_scores >= 0.75)) if len(rw_scores) else 0
+
         music_rej_c2 = 1.0 - (music_consec2_fa / max(total_music_win, 1))
         music_rej_s1 = 1.0 - (music_single_fa / max(total_music_win, 1))
         other_rej = 1.0 - (other_single_fa / max(total_other_win, 1))
         speech_rej = 1.0 - ((jfk_fa + tts_fa + usp_fa) / max(len(jfk_scores) + len(tts_scores) + len(usp_scores), 1))
+        rw_rej = 1.0 - (rw_fa / max(len(rw_scores), 1))
 
-        # Epoch selection prioritizes: Zero 2-consec music triggers, zero unseen speech triggers, high clean+music Friday recall!
+        # Epoch selection prioritizes: Zero real-world/music/speech triggers + high clean/music/chatter Friday recall!
         epoch_score = (
-            (pos_clean_rec * 0.30)
-            + (pos_mus_rec * 0.20)
-            + (music_rej_c2 * 0.25)
-            + (music_rej_s1 * 0.10)
-            + (other_rej * 0.08)
-            + (speech_rej * 0.07)
+            (pos_clean_rec * 0.25)
+            + (pos_mus_rec * 0.15)
+            + (pos_chat_rec * 0.15)
+            + (music_rej_c2 * 0.15)
+            + (music_rej_s1 * 0.08)
+            + (other_rej * 0.05)
+            + (speech_rej * 0.05)
+            + (rw_rej * 0.12)
         )
         # Mild stability guard once warmed up
         if epoch >= 15 and (epoch_score >= best_score):
             best_score = epoch_score
             best_weights = {k: v.cpu().clone() for k, v in model.state_dict().items()}
             best_summary = (
-                f"Ep {epoch:02d} | CleanRec={pos_clean_rec*100:.1f}%, MusRec={pos_mus_rec*100:.1f}% | "
+                f"Ep {epoch:02d} | CleanRec={pos_clean_rec*100:.1f}%, MusRec={pos_mus_rec*100:.1f}%, ChatRec={pos_chat_rec*100:.1f}% | "
                 f"UnseenMus C2_FA={music_consec2_fa}/{total_music_win}, S1_FA={music_single_fa} | "
-                f"OtherFA={other_single_fa}, JFK_FA={jfk_fa}, TTS_FA={tts_fa}, UserNeg_FA={usp_fa}"
+                f"OtherFA={other_single_fa}, JFK={jfk_fa}, TTS={tts_fa}, UserNeg={usp_fa}, RW_Val_FA={rw_fa}/{len(rw_scores)}"
             )
 
         if epoch % 5 == 0 or epoch == epochs:
             print(
                 f"Epoch [{epoch:02d}/{epochs}] Loss={train_loss/train_total:.4f} Acc={train_acc*100:.1f}% | "
-                f"UNSEEN CleanRec={pos_clean_rec*100:.1f}% Mus+3dBRec={pos_mus_rec*100:.1f}% | "
-                f"MusFA(C2/S1)={music_consec2_fa}/{music_single_fa} ({total_music_win}) | "
-                f"TV/SilFA={other_single_fa} | JFK/TTS/USp FA={jfk_fa}/{tts_fa}/{usp_fa}",
+                f"Rec(C/M/Ch)={pos_clean_rec*100:.0f}/{pos_mus_rec*100:.0f}/{pos_chat_rec*100:.0f}% | "
+                f"MusFA={music_consec2_fa}/{music_single_fa} | "
+                f"JFK/TTS/USp={jfk_fa}/{tts_fa}/{usp_fa} | RW_FA={rw_fa}/{len(rw_scores)}",
                 flush=True,
             )
 
     if best_weights is None:
         best_weights = {k: v.cpu().clone() for k, v in model.state_dict().items()}
 
-    print(f"\nTraining Complete! Best Unseen Hold-Out Score: {best_score:.4f}")
-    print(f"Best Checkpoint: {best_summary}")
+    print(f"\nPass 1 Complete! Best Unseen Hold-Out Score: {best_score:.4f}")
+    print(f"Pass 1 Best Checkpoint: {best_summary}")
     model.load_state_dict(best_weights)
+    model.eval()
+
+    # ==================== Pass 2: Training-Only Hard-Negative Mining ====================
+    print("\n[Pass 2] Mining hard negatives strictly from training partitions...", flush=True)
+    mine_specs = []
+    # 1. Re-score existing training negatives
+    neg_indices = np.where(train_labels == 0.0)[0]
+    existing_neg_t = torch.tensor(train_specs[neg_indices]).unsqueeze(1)
+    hard_specs = []
+    with torch.no_grad():
+        for st in range(0, len(existing_neg_t), 256):
+            bx = existing_neg_t[st : st + 256].to(device)
+            sc = torch.sigmoid(model(bx).squeeze(1)).cpu().numpy()
+            for j, val in enumerate(sc):
+                if val >= 0.15:
+                    hard_specs.append(train_specs[neg_indices[st + j]])
+
+    # 2. Generate 8,000 fresh training-only multi-speaker babble / music / chaos combos and mine hard ones
+    cand_specs = []
+    for _ in range(8000):
+        r = random.random()
+        if r < 0.35 and train_rw_music:
+            # Music + optional second track / gain / shift
+            m = random.choice(train_rw_music)
+            m = np.roll(m, random.randint(-6000, 6000)) * random.uniform(0.4, 1.8)
+            if random.random() < 0.4 and train_rw_chatter:
+                m = mix_at_snr(m, random.choice(train_rw_chatter), random.uniform(-4.0, 10.0))
+            cand_specs.append(extract_log_mel_spectrogram(m.astype(np.float32)))
+        elif r < 0.70 and all_neg_speech:
+            # 3-4 speaker overlapping crowd babble + chatter/chaos/music
+            sp = random.choice(all_neg_speech)
+            for _ in range(random.randint(2, 3)):
+                sp2 = random.choice(all_neg_speech)
+                sp = np.clip(sp * 0.6 + np.roll(sp2, random.randint(-5000, 5000)) * random.uniform(0.35, 0.85), -1.0, 1.0)
+            if all_bg_pool:
+                sp = mix_at_snr(sp, random.choice(all_bg_pool), random.uniform(-6.0, 12.0))
+            cand_specs.append(extract_log_mel_spectrogram(sp.astype(np.float32)))
+        else:
+            bg = random.choice(all_bg_pool) if all_bg_pool else generate_synthetic_music_clip()
+            bg = np.roll(bg, random.randint(-6000, 6000)) * random.uniform(0.4, 1.8)
+            cand_specs.append(extract_log_mel_spectrogram(bg.astype(np.float32)))
+
+    cand_t = torch.tensor(np.array(cand_specs, dtype=np.float32)).unsqueeze(1)
+    mined_new = 0
+    with torch.no_grad():
+        for st in range(0, len(cand_t), 256):
+            bx = cand_t[st : st + 256].to(device)
+            sc = torch.sigmoid(model(bx).squeeze(1)).cpu().numpy()
+            for j, val in enumerate(sc):
+                if val >= 0.15:
+                    hard_specs.append(cand_specs[st + j])
+                    mined_new += 1
+
+    print(f"  Mined {len(hard_specs)} hard negative windows ({mined_new} newly synthesized from train pools).", flush=True)
+    if hard_specs:
+        hard_arr = np.array(hard_specs, dtype=np.float32)
+        # Repeat mined hard negatives 3x and combine with full training dataset
+        extra_x = np.repeat(hard_arr, 3, axis=0)
+        extra_y = np.zeros(len(extra_x), dtype=np.float32)
+        ft_specs = np.concatenate([train_specs, extra_x], axis=0)
+        ft_labels = np.concatenate([train_labels, extra_y], axis=0)
+        ft_loader = DataLoader(
+            TensorDataset(torch.tensor(ft_specs).unsqueeze(1), torch.tensor(ft_labels)),
+            batch_size=96,
+            shuffle=True,
+        )
+
+        ft_opt = optim.AdamW(model.parameters(), lr=0.0006, weight_decay=3e-3)
+        ft_epochs = 20
+        ft_sched = optim.lr_scheduler.CosineAnnealingLR(ft_opt, T_max=ft_epochs)
+        # Re-score best_score with a tiny margin bonus for tight negative suppression
+        best_p2_score = -1e9
+        best_p2_weights = None
+        best_p2_summary = ""
+
+        for ep in range(1, ft_epochs + 1):
+            model.train()
+            for bx, by in ft_loader:
+                bx = apply_spec_augment(bx).to(device)
+                by_raw = by.to(device)
+                by_smooth = by_raw * 0.94 + 0.02
+                ft_opt.zero_grad()
+                logits = model(bx).squeeze(1)
+                loss = criterion(logits, by_smooth)
+                loss.backward()
+                ft_opt.step()
+            ft_sched.step()
+
+            model.eval()
+            with torch.no_grad():
+                p_c = float(np.mean(torch.sigmoid(model(ho_pos_clean_t).squeeze(1)).cpu().numpy() >= 0.75))
+                p_m = float(np.mean(torch.sigmoid(model(ho_pos_music_t).squeeze(1)).cpu().numpy() >= 0.72)) if ho_pos_music_t is not None else p_c
+                p_ch = float(np.mean(torch.sigmoid(model(ho_pos_chatter_t).squeeze(1)).cpu().numpy() >= 0.72)) if ho_pos_chatter_t is not None else p_c
+
+                m_s1, m_c2, m_n = 0, 0, 0
+                o_s1, o_n = 0, 0
+                for k, t_tensor in ho_stream_tensors.items():
+                    if t_tensor is None:
+                        continue
+                    sc = torch.sigmoid(model(t_tensor).squeeze(1)).cpu().numpy()
+                    s_fa = int(np.sum(sc >= 0.85))
+                    c2_fa = int(np.sum((sc[1:] >= 0.85) & (sc[:-1] >= 0.85))) if len(sc) > 1 else 0
+                    if "20261124_233125" in k:
+                        m_s1 += s_fa; m_c2 += c2_fa; m_n += len(sc)
+                    else:
+                        o_s1 += s_fa; o_n += len(sc)
+
+                jfk_sc = torch.sigmoid(model(ho_jfk_t).squeeze(1)).cpu().numpy() if ho_jfk_t is not None else np.array([0.0])
+                tts_sc = torch.sigmoid(model(ho_tts_t).squeeze(1)).cpu().numpy() if ho_tts_t is not None else np.array([0.0])
+                usp_sc = torch.sigmoid(model(ho_usp_t).squeeze(1)).cpu().numpy() if ho_usp_t is not None else np.array([0.0])
+                rw_sc = torch.sigmoid(model(ho_rw_t).squeeze(1)).cpu().numpy() if ho_rw_t is not None else np.array([0.0])
+
+                j_fa = int(np.sum(jfk_sc >= 0.75))
+                t_fa = int(np.sum(tts_sc >= 0.75))
+                u_fa = int(np.sum(usp_sc >= 0.75))
+                r_fa = int(np.sum(rw_sc >= 0.65))  # Stricter 0.65 margin check on unseen RW val!
+
+            p2_score = (
+                (p_c * 0.25) + (p_m * 0.15) + (p_ch * 0.15)
+                + ((1.0 - m_c2 / max(m_n, 1)) * 0.15)
+                + ((1.0 - m_s1 / max(m_n, 1)) * 0.08)
+                + ((1.0 - o_s1 / max(o_n, 1)) * 0.05)
+                + ((1.0 - (j_fa + t_fa + u_fa) / max(len(jfk_sc) + len(tts_sc) + len(usp_sc), 1)) * 0.05)
+                + ((1.0 - r_fa / max(len(rw_sc), 1)) * 0.12)
+            )
+            if p2_score >= best_p2_score:
+                best_p2_score = p2_score
+                best_p2_weights = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+                best_p2_summary = (
+                    f"P2 Ep {ep:02d} | Rec(C/M/Ch)={p_c*100:.1f}/{p_m*100:.1f}/{p_ch*100:.1f}% | "
+                    f"MusFA={m_c2}/{m_s1}, OtherFA={o_s1}, JFK={j_fa}, TTS={t_fa}, USp={u_fa}, RW_FA@0.65={r_fa}/{len(rw_sc)}"
+                )
+            if ep % 5 == 0 or ep == ft_epochs:
+                print(
+                    f"  [Pass 2 Ep {ep:02d}/{ft_epochs}] Rec(C/M/Ch)={p_c*100:.0f}/{p_m*100:.0f}/{p_ch*100:.0f}% | "
+                    f"MusFA={m_c2}/{m_s1} | JFK/TTS/USp={j_fa}/{t_fa}/{u_fa} | RW_FA@0.65={r_fa}/{len(rw_sc)} (max={np.max(rw_sc):.3f})",
+                    flush=True,
+                )
+
+        if best_p2_weights is not None and best_p2_score >= 0.995:
+            print(f"\nPass 2 Selected! {best_p2_summary}", flush=True)
+            model.load_state_dict(best_p2_weights)
+        else:
+            print(f"\nKeeping Pass 1 weights (Pass 2 best={best_p2_score:.4f}).", flush=True)
+            model.load_state_dict(best_weights)
+
     model.eval()
 
     checkpoint_path = OUTPUT_DIR / "pendant_wakeword_model.pth"
