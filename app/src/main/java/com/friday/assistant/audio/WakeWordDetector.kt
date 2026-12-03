@@ -24,6 +24,7 @@ import kotlin.math.sqrt
 class WakeWordDetector(
     private val context: Context,
     private val modelManager: ModelManager,
+    private val onWakeWordDetectedWithScore: ((Float) -> Unit)? = null,
     private val onWakeWordDetected: () -> Unit
 ) : AudioCaptureManager.AudioFrameListener {
 
@@ -225,6 +226,7 @@ class WakeWordDetector(
                 Arrays.fill(ringBuffer, 0.toShort())
                 mainHandler.post {
                     onWakeWordDetected()
+                    onWakeWordDetectedWithScore?.invoke(confidence)
                 }
             }
         } catch (e: Throwable) {

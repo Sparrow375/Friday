@@ -45,6 +45,9 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
             private set
 
         const val ACTION_RELOAD_BLE_WEARABLE = "com.friday.assistant.ACTION_RELOAD_BLE_WEARABLE"
+        const val ACTION_TOGGLE_DATA_COLLECTION = "com.friday.assistant.ACTION_TOGGLE_DATA_COLLECTION"
+        const val ACTION_RELOAD_WHISPER = "com.friday.assistant.ACTION_RELOAD_WHISPER"
+        const val EXTRA_DATA_COLLECTION_ENABLED = "extra_data_collection_enabled"
 
         fun reloadModels() {
             instance?.let { service ->
@@ -57,6 +60,14 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
                     }
                 }
             }
+        }
+
+        fun reloadWhisperModel() {
+            instance?.reloadWhisperModelInternal()
+        }
+
+        fun setDataCollectionEnabled(enabled: Boolean) {
+            instance?.setDataCollectionEnabledInternal(enabled)
         }
 
         fun reloadBleWearable() {
@@ -84,7 +95,11 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
     private lateinit var speechToTextHelper: SpeechToTextHelper
     private var wakeWordDetector: com.friday.assistant.audio.WakeWordDetector? = null
     private var dictationStopDetector: com.friday.assistant.audio.WakeWordDetector? = null
+    private var dataCollectionWakeDetector: com.friday.assistant.audio.WakeWordDetector? = null
+    private var falsePositiveCollector: com.friday.assistant.audio.FalsePositiveCollector? = null
     private var bleWearableManager: com.friday.assistant.ble.FridayBleWearableManager? = null
+    @Volatile
+    private var isDataCollectionActive = false
     
     private var overlayManager: OverlayManager? = null
     private var tts: TextToSpeech? = null
@@ -202,6 +217,15 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         dictationStopDetector = com.friday.assistant.audio.WakeWordDetector(this, modelManager) {
             onDictationWakeWordDetected()
         }
+        falsePositiveCollector = com.friday.assistant.audio.FalsePositiveCollector.forContext(this)
+        dataCollectionWakeDetector = com.friday.assistant.audio.WakeWordDetector(
+            context = this,
+            modelManager = modelManager,
+            onWakeWordDetected = {},
+            onWakeWordDetectedWithScore = { score ->
+                falsePositiveCollector?.onWakeWordTrigger(score)
+            }
+        )
 
         // 8. Setup BLE Wearable Manager (Seeed Studio XIAO nRF52840 Sense)
         bleWearableManager = com.friday.assistant.ble.FridayBleWearableManager.getInstance(this).apply {
@@ -213,6 +237,9 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
             }
             onAudioChunkReceived = { chunkIdx, chunkSamples ->
                 onWearableAudioChunkReceived(chunkIdx, chunkSamples)
+            }
+            onDataCollectionChunkReceived = { chunkSamples ->
+                onDataCollectionAudioChunk(chunkSamples)
             }
             onCommandAudioReceived = { audioSamples ->
                 onWearableAudioCommandReceived(audioSamples)
@@ -234,9 +261,14 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
             onCommandTextReceived = { text ->
                 onWearableTextCommandReceived(text)
             }
-            // Pre-load Whisper once pendant connects so first voice command incurs zero model-load latency
+            // Pre-load Whisper & resume 0x11 data collection stream whenever pendant connects
             connectionState.onEach { connState ->
                 if (connState == com.friday.assistant.ble.FridayBleWearableManager.ConnectionState.CONNECTED) {
+                    if (isDataCollectionActive) {
+                        com.friday.assistant.core.FridayLogger.i(TAG, "BLE connected while Data Collection Mode active — auto-starting 0x11 stream")
+                        setDataCollectionMode(true)
+                        sendControlByte(0x11)
+                    }
                     serviceScope.launch(Dispatchers.IO) {
                         val whisperEngine = FridayApplication.whisperEngine
                         if (!whisperEngine.isModelLoaded()) {
@@ -260,6 +292,10 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         // Models are loaded on-demand to minimize startup RAM and battery consumption
         startWakeWordListening()
         reloadBleWearableInternal()
+        val prefs = getSharedPreferences("friday_assistant_prefs", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("data_collection_mode", false)) {
+            setDataCollectionEnabledInternal(true)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -276,6 +312,11 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
             startWakeWordListening()
         } else if (action == ACTION_RELOAD_BLE_WEARABLE) {
             reloadBleWearableInternal()
+        } else if (action == ACTION_TOGGLE_DATA_COLLECTION) {
+            val enabled = intent.getBooleanExtra(EXTRA_DATA_COLLECTION_ENABLED, false)
+            setDataCollectionEnabledInternal(enabled)
+        } else if (action == ACTION_RELOAD_WHISPER) {
+            reloadWhisperModelInternal()
         } else if (action == ACTION_SPEAK_REMINDER) {
             val text = intent.getStringExtra(ReminderReceiver.EXTRA_REMINDER_TEXT) ?: "You have a reminder."
             speakReminder(text)
@@ -809,6 +850,8 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         stopWakeWordListening()
         wakeWordDetector?.shutdown()
         dictationStopDetector?.shutdown()
+        dataCollectionWakeDetector?.shutdown()
+        falsePositiveCollector?.flushPartialBackground()
         bleWearableManager?.setEnabled(false)
         speechToTextHelper.destroy()
         overlayManager?.destroyOverlay()
@@ -827,6 +870,53 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         val shouldEnable = assistantEnabled && bleEnabled
         com.friday.assistant.core.FridayLogger.i(TAG, "reloadBleWearable: shouldEnable=$shouldEnable (assistant=$assistantEnabled, ble=$bleEnabled)")
         bleWearableManager?.setEnabled(shouldEnable)
+    }
+
+    fun reloadWhisperModelInternal() {
+        serviceScope.launch(Dispatchers.IO) {
+            val whisperEngine = FridayApplication.whisperEngine
+            val path = modelManager.getWhisperModelPath()
+            if (File(path).exists()) {
+                whisperEngine.freeModel()
+                val ok = whisperEngine.loadModel(path)
+                com.friday.assistant.core.FridayLogger.i(TAG, "Reloaded Whisper model ($path): ok=$ok")
+            }
+        }
+    }
+
+    fun setDataCollectionEnabledInternal(enabled: Boolean) {
+        if (isDataCollectionActive == enabled) return
+        isDataCollectionActive = enabled
+        getSharedPreferences("friday_assistant_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("data_collection_mode", enabled)
+            .apply()
+
+        val connected = bleWearableManager?.connectionState?.value ==
+            com.friday.assistant.ble.FridayBleWearableManager.ConnectionState.CONNECTED
+
+        if (enabled) {
+            com.friday.assistant.core.FridayLogger.i(TAG, "Enabling Option B Data Collection Mode (connected=$connected)")
+            dataCollectionWakeDetector?.startListening()
+            bleWearableManager?.setDataCollectionMode(true)
+            if (connected) {
+                bleWearableManager?.sendControlByte(0x11)
+            }
+        } else {
+            com.friday.assistant.core.FridayLogger.i(TAG, "Disabling Option B Data Collection Mode")
+            dataCollectionWakeDetector?.stopListening()
+            falsePositiveCollector?.flushPartialBackground()
+            bleWearableManager?.setDataCollectionMode(false)
+            if (connected) {
+                bleWearableManager?.sendControlByte(0x12)
+            }
+        }
+    }
+
+    private fun onDataCollectionAudioChunk(chunkSamples: FloatArray) {
+        if (!isDataCollectionActive) return
+        falsePositiveCollector?.feedChunk(chunkSamples)
+        dataCollectionWakeDetector?.feedFloatStream(chunkSamples)
     }
 
     private var lastWearableWakeTriggerMs = 0L
@@ -974,6 +1064,9 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
     }
 
     private fun startContinuousDictation() {
+        if (isDataCollectionActive) {
+            setDataCollectionEnabledInternal(false)
+        }
         val bleConnected = bleWearableManager?.connectionState?.value ==
             com.friday.assistant.ble.FridayBleWearableManager.ConnectionState.CONNECTED
         isContinuousDictationActive = true
@@ -1215,6 +1308,10 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
     private fun onWearableWakeWordTriggered() {
         val prefs = getSharedPreferences("friday_assistant_prefs", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("assistant_enabled", true)) return
+        if (isDataCollectionActive) {
+            com.friday.assistant.core.FridayLogger.d(TAG, "Suppressing pendant wake overlay — Option B Data Collection Mode is active")
+            return
+        }
 
         val now = System.currentTimeMillis()
         if (now - lastWearableWakeTriggerMs < 900L) {
@@ -1229,6 +1326,22 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         if (!isContinuousDictationActive && pipelineState.value != PipelineState.IDLE) {
             interruptActivePipeline("wearable_wake")
         }
+
+        val usePhoneMic = !isContinuousDictationActive && prefs.getBoolean("use_phone_mic_after_pendant_wake", false)
+        if (usePhoneMic) {
+            isPendantWakeActive = false
+            lastPartialTranscript = ""
+            requestAudioFocus(exclusive = false)
+            overlayManager?.show()
+            transitionToState(
+                PipelineState.LISTENING,
+                statusMessage = "Listening (Phone Mic)...",
+                transcriptText = "Speak near phone..."
+            )
+            speechToTextHelper.startListening()
+            return
+        }
+
         isPendantWakeActive = true
         lastPartialTranscript = ""
         schedulePendantWakeTimeout(9500L)
@@ -1246,6 +1359,7 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
     private fun onWearableAudioStreamStarted() {
         val prefs = getSharedPreferences("friday_assistant_prefs", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("assistant_enabled", true)) return
+        if (isDataCollectionActive) return
 
         // Drop rogue or unauthenticated audio streams — overlay only opens for confirmed wake words or dictation
         if (!isPendantWakeActive && !isContinuousDictationActive) {
@@ -1510,52 +1624,11 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
     }
 
     /**
-     * Removes DC offset, trims leading/trailing silence (keeping 120ms speech padding),
-     * and applies soft peak normalization to improve Whisper Tiny transcription accuracy on quiet pendant audio.
+     * Removes DC offset, trims leading/trailing silence (keeping 250ms speech padding),
+     * and applies RMS loudness normalization + soft tanh limiter via [DictationAudioProcessor.preprocessAudio].
      */
     private fun preprocessPendantAudio(samples: FloatArray): FloatArray {
-        if (samples.isEmpty()) return samples
-
-        var sum = 0.0
-        for (s in samples) sum += s
-        val mean = (sum / samples.size).toFloat()
-
-        var firstSpeech = -1
-        var lastSpeech = -1
-        var maxPeak = 0.0f
-        val ac = FloatArray(samples.size)
-        val silenceThresh = 0.008f
-
-        for (i in samples.indices) {
-            val v = samples[i] - mean
-            ac[i] = v
-            val absV = kotlin.math.abs(v)
-            if (absV > maxPeak) maxPeak = absV
-            if (absV >= silenceThresh) {
-                if (firstSpeech == -1) firstSpeech = i
-                lastSpeech = i
-            }
-        }
-
-        if (firstSpeech == -1) {
-            if (maxPeak in 0.0015f..0.60f) {
-                val boost = (0.75f / maxPeak).coerceAtMost(12.0f)
-                for (i in ac.indices) ac[i] = (ac[i] * boost).coerceIn(-1.0f, 1.0f)
-            }
-            return ac
-        }
-
-        val pad = 1920 // 120ms @ 16kHz
-        val startIdx = (firstSpeech - pad).coerceAtLeast(0)
-        val endIdx = (lastSpeech + pad).coerceAtMost(ac.size - 1)
-        val trimmedLen = endIdx - startIdx + 1
-        val out = FloatArray(trimmedLen)
-        val gain = if (maxPeak in 0.006f..0.60f) (0.75f / maxPeak).coerceAtMost(12.0f) else 1.0f
-
-        for (i in 0 until trimmedLen) {
-            out[i] = (ac[startIdx + i] * gain).coerceIn(-1.0f, 1.0f)
-        }
-        return out
+        return com.friday.assistant.audio.DictationAudioProcessor.preprocessAudio(samples)
     }
 
     private fun buildWhisperInitialPrompt(): String {

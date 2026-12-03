@@ -211,4 +211,76 @@ object DictationAudioProcessor {
     fun stripTrailingDictationStop(text: String): String {
         return TRAILING_STOP_REGEX.replace(text, "").trim()
     }
+
+    /**
+     * Removes DC offset, trims leading/trailing silence (preserving [padSamples] = 250ms speech margin),
+     * normalizes loudness to [targetRms] instead of brittle single-spike peak scaling, and applies
+     * a smooth tanh soft-limiter above 0.85f so handling clicks don't crush chest-worn speech.
+     */
+    fun preprocessAudio(
+        samples: FloatArray,
+        silenceThreshold: Float = 0.004f,
+        padSamples: Int = 4000,
+        targetRms: Float = 0.09f,
+        maxGain: Float = 14.0f
+    ): FloatArray {
+        if (samples.isEmpty()) return samples
+
+        var sum = 0.0
+        for (s in samples) sum += s
+        val mean = (sum / samples.size).toFloat()
+
+        var firstSpeech = -1
+        var lastSpeech = -1
+        var maxPeak = 0.0f
+        val ac = FloatArray(samples.size)
+
+        for (i in samples.indices) {
+            val v = samples[i] - mean
+            ac[i] = v
+            val absV = abs(v)
+            if (absV > maxPeak) maxPeak = absV
+            if (absV >= silenceThreshold) {
+                if (firstSpeech == -1) firstSpeech = i
+                lastSpeech = i
+            }
+        }
+
+        val startIdx: Int
+        val endIdx: Int
+        if (firstSpeech == -1) {
+            startIdx = 0
+            endIdx = ac.size - 1
+        } else {
+            startIdx = (firstSpeech - padSamples).coerceAtLeast(0)
+            endIdx = (lastSpeech + padSamples).coerceAtMost(ac.size - 1)
+        }
+
+        val trimmedLen = endIdx - startIdx + 1
+        var sumSq = 0.0
+        for (i in 0 until trimmedLen) {
+            val v = ac[startIdx + i]
+            sumSq += v * v
+        }
+        val rms = sqrt(sumSq / trimmedLen.coerceAtLeast(1)).toFloat()
+        val gain = if (rms in 0.0008f..targetRms && maxPeak > 0.001f) {
+            (targetRms / rms).coerceIn(1.0f, maxGain)
+        } else {
+            1.0f
+        }
+
+        val out = FloatArray(trimmedLen)
+        for (i in 0 until trimmedLen) {
+            val scaled = ac[startIdx + i] * gain
+            val absScaled = abs(scaled)
+            out[i] = if (absScaled > 0.85f) {
+                val sign = if (scaled >= 0f) 1.0f else -1.0f
+                val excess = (absScaled - 0.85f) / 0.15f
+                sign * (0.85f + 0.14f * kotlin.math.tanh(excess.toDouble()).toFloat())
+            } else {
+                scaled
+            }
+        }
+        return out
+    }
 }

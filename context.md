@@ -977,5 +977,24 @@ The project uses a clean package namespace `com.friday.assistant`:
                 - Added `PaymentModeTileService` (`"Payment Mode"` Quick Settings tile) and Settings UI card (`FridayViewModel.kt`, `SettingsScreen.kt`) with ADB grant status check + one-tap command copy.
                 - Enabling Payment Mode snapshots current `ENABLED_ACCESSIBILITY_SERVICES`, `ACCESSIBILITY_ENABLED`, and `DEVELOPMENT_SETTINGS_ENABLED`, writes `""` / `0` / `0` so banking/UPI apps see clean state, and auto-restores via a 60-second `AlarmManager` + `Handler` timer (or immediately on second tap).
               - **Verification**: Added unit test in `RoutineAndReminderTest.kt`; `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL in 21s`, all 18 tests passed).
+            - **Option B False-Positive Data Collection, Whisper Base/Small Upgrade & 3-Min Banking Automation (December 2026 - Part 41)**:
+              - **Payment Mode 3-Min Fallback & Foreground Auto-Detect (`PaymentModeManager.kt`, `PaymentModeTileService.kt`, `FridayAccessibilityService.kt`, `FridayViewModel.kt`, `SettingsScreen.kt`)**:
+                - Increased `DEFAULT_RESTORE_DELAY_MS` from `60_000L` to `180_000L` (3 minutes) and updated QS Tile / UI / toast strings.
+                - Added `BANKING_APP_PACKAGES` (20 Indian banking/UPI packages incl. GPay, PhonePe, Paytm, BHIM, CRED, HDFC, SBI, ICICI, Axis, Kotak, Jupiter, Fi, Slice) and `TYPE_WINDOW_STATE_CHANGED` listener (`10s` debounce) in `FridayAccessibilityService`: automatically triggers `enablePaymentMode` when `WRITE_SECURE_SETTINGS` is granted, or `disableSelf()` fallback if ungranted.
+                - Ran `adb shell pm grant com.friday.assistant android.permission.WRITE_SECURE_SETTINGS` on USB-connected Galaxy S24 (`RZCX521P60R`) and verified `WRITE_SECURE_SETTINGS: granted=true`.
+              - **Option B College False-Positive Collection (`FalsePositiveCollector.kt`, `WakeWordDetector.kt`, `FridayBleWearableManager.kt`, `FridayService.kt`, `scripts/ingest_false_positives.py`)**:
+                - Enabled continuous BLE streaming (`0x11` start / `0x12` stop, auto-resuming `0x11` on BLE `CONNECTED`) with O(1) RAM bypass (`dataCollectionMode = true` in `FridayBleWearableManager.kt`) so 3-4h continuous sessions never accumulate floats in `decodedChunksAccumulator`.
+                - `FalsePositiveCollector` maintains a 3.0s float ring buffer, triggers silently on `WakeWordDetector.feedFloatStream` (`onWakeWordDetectedWithScore`), waits 0.5s post-context, and saves 2.0s `fp_trigger_*.wav` clips + non-silent 15s `bg_*.wav` campus noise clips to `getExternalFilesDir("false_positives")`.
+                - Exposed Settings toggle, live trigger/background clip counter + MB telemetry, Refresh, and Clear Clips buttons in `SettingsScreen.kt` / `FridayViewModel.kt`.
+                - Added `scripts/ingest_false_positives.py` to pull and slice `fp_trigger_*.wav` and `bg_*.wav` into `dataset/pendant_wakeword/negative/` and `dataset/raw_recordings/`.
+              - **Whisper Transcription Accuracy Upgrade (`app/build.gradle.kts`, `ModelManager.kt`, `DictationAudioProcessor.kt`, `FridayService.kt`, `SettingsScreen.kt`, `xiao_friday_pendant.ino`)**:
+                - Switched bundled Whisper asset from `ggml-tiny-q5_1.bin` to **`ggml-base.en-q5_1.bin`** (`~57 MB` English-only) and added downloadable **`ggml-small.en-q5_1.bin`** (`~182 MB`) tier switcher + hot-reload (`ACTION_RELOAD_WHISPER`) in `ModelManager.kt`, `FridayViewModel.kt`, and `SettingsScreen.kt`.
+                - Extracted `DictationAudioProcessor.preprocessAudio()` with `0.004f` trim threshold, `250ms` (`4000`-sample) speech padding, RMS loudness normalization (`targetRms = 0.09f`, `maxGain = 14f`), and smooth `tanh` soft-limiting above `0.85f`.
+                - Added `"Use Phone Mic After Pendant Wake"` toggle in `SettingsScreen.kt` / `FridayService.kt` for noisy environments.
+                - Updated `firmware/xiao_friday_pendant/xiao_friday_pendant.ino`: added `240ms` (`3840` samples) pre-roll rewind on `STATE_RECORDING_VOICE` entry and increased end-of-speech hangover from `26` (`416ms`) to `36` (`576ms`).
+              - **Verification**:
+                - `py -3.14 scripts\compile_pendant.py`: `Return code: 0` (`SUCCESS: Sketch compiled cleanly with 0 errors!`).
+                - `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon`: `BUILD SUCCESSFUL in 1m 4s`, all `20` unit tests across 5 test suites passed (`0` failures, `0` errors).
+                - `adb install -r app\build\outputs\apk\debug\app-debug.apk`: `Performing Streamed Install: Success` on `RZCX521P60R`, `WRITE_SECURE_SETTINGS: granted=true` verified.
 
 

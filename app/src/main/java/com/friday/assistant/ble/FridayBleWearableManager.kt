@@ -122,9 +122,12 @@ class FridayBleWearableManager private constructor(private val context: Context)
     var onDictationSegmentReady: ((FloatArray) -> Unit)? = null
     var onDictationFinished: ((FloatArray) -> Unit)? = null
     var onCommandTextReceived: ((String) -> Unit)? = null
+    var onDataCollectionChunkReceived: ((FloatArray) -> Unit)? = null
 
     @Volatile
     private var continuousDictationMode = false
+    @Volatile
+    private var dataCollectionMode = false
     @Volatile
     private var suppressNextEndDispatch = false
 
@@ -155,6 +158,24 @@ class FridayBleWearableManager private constructor(private val context: Context)
         if (enabled) {
             suppressNextEndDispatch = false
             mainHandler.removeCallbacks(streamTimeoutRunnable)
+        }
+    }
+
+    /**
+     * Enables Option B continuous BLE data-collection sink mode: keeps decoded audio
+     * out of the in-memory dictation accumulator so 3-4h continuous 0x11 runs stay O(1) RAM.
+     */
+    fun setDataCollectionMode(enabled: Boolean) {
+        dataCollectionMode = enabled
+        if (enabled) {
+            suppressNextEndDispatch = true
+            mainHandler.removeCallbacks(streamTimeoutRunnable)
+            synchronized(audioStreamLock) {
+                decodedChunksAccumulator.clear()
+                decodedTotalSamples = 0
+            }
+        } else {
+            suppressNextEndDispatch = false
         }
     }
 
@@ -635,8 +656,12 @@ class FridayBleWearableManager private constructor(private val context: Context)
                         }
                     }
                     0x03 -> {
-                        FridayLogger.i(TAG, "★ Wearable entered CONTINUOUS LISTEN (dictation) mode!")
-                        continuousDictationMode = true
+                        if (dataCollectionMode) {
+                            FridayLogger.i(TAG, "★ Wearable entered CONTINUOUS STREAM (0x11) for Data Collection Mode!")
+                        } else {
+                            FridayLogger.i(TAG, "★ Wearable entered CONTINUOUS LISTEN (dictation) mode!")
+                            continuousDictationMode = true
+                        }
                         mainHandler.removeCallbacks(streamTimeoutRunnable)
                         _isAudioStreaming.value = true
                     }
@@ -707,21 +732,28 @@ class FridayBleWearableManager private constructor(private val context: Context)
                         if (value.size > 3) {
                             val chunkIdx = ((value[1].toInt() and 0xFF) shl 8) or (value[2].toInt() and 0xFF)
                             val payloadLen = value.size - 3
+                            val collectionBypass = dataCollectionMode && !continuousDictationMode
                             val chunkSamples = synchronized(audioStreamLock) {
                                 val decoded = streamAdpcmDecoder.decodeChunk(value, 3, payloadLen)
-                                decodedChunksAccumulator.add(decoded)
-                                decodedTotalSamples += decoded.size
+                                if (!collectionBypass) {
+                                    decodedChunksAccumulator.add(decoded)
+                                    decodedTotalSamples += decoded.size
+                                }
                                 decoded
                             }
                             _streamChunksReceived.value = _streamChunksReceived.value + 1
                             _isAudioStreaming.value = true
 
-                            if (!continuousDictationMode) {
-                                resetStreamTimeout()
-                            }
+                            if (collectionBypass) {
+                                onDataCollectionChunkReceived?.invoke(chunkSamples)
+                            } else {
+                                if (!continuousDictationMode) {
+                                    resetStreamTimeout()
+                                }
 
-                            mainHandler.post {
-                                onAudioChunkReceived?.invoke(chunkIdx, chunkSamples)
+                                mainHandler.post {
+                                    onAudioChunkReceived?.invoke(chunkIdx, chunkSamples)
+                                }
                             }
                         }
                     }

@@ -29,6 +29,7 @@ class FridayAccessibilityService : AccessibilityService() {
 
     private var lastVolumeDownTime = 0L
     private var lastVolumeUpTime = 0L
+    private var lastAutoPaymentTriggerMs = 0L
 
     private val vibrator: Vibrator? by lazy {
         try {
@@ -59,7 +60,35 @@ class FridayAccessibilityService : AccessibilityService() {
         com.friday.assistant.core.FridayLogger.i(TAG, "Friday UI automation service connected with key event filtering (flags=${info.flags})")
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        if (!com.friday.assistant.core.PaymentModeManager.isBankingPackage(pkg)) return
+        if (!com.friday.assistant.core.PaymentModeManager.isAutoDetectEnabled(this)) return
+
+        val now = SystemClock.uptimeMillis()
+        if (now - lastAutoPaymentTriggerMs < 10_000L) return
+        lastAutoPaymentTriggerMs = now
+
+        if (com.friday.assistant.core.PaymentModeManager.hasWriteSecureSettings(this)) {
+            if (!com.friday.assistant.core.PaymentModeManager.isPaymentModeActive(this)) {
+                com.friday.assistant.core.FridayLogger.i(TAG, "Banking app detected ($pkg) — auto-enabling Payment Mode for 3 minutes")
+                com.friday.assistant.core.PaymentModeManager.enablePaymentMode(this)
+                mainHandler.post {
+                    android.widget.Toast.makeText(
+                        this,
+                        "Payment Mode ON for 3 min",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        } else {
+            com.friday.assistant.core.FridayLogger.i(TAG, "Banking app detected ($pkg) without WRITE_SECURE_SETTINGS — calling disableSelf()")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                disableSelf()
+            }
+        }
+    }
 
     override fun onInterrupt() {}
 

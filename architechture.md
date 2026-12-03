@@ -139,9 +139,11 @@ The Android application is organized under package namespace `com.friday.assista
   - Reusable, low-latency Android `SpeechRecognizer` wrapper providing real-time partial word updates and RMS amplitude callbacks for phone-side interactions (volume key gestures, digital assistant power button).
   - Explicitly targets external system recognition services (Google `com.google.android.googlequicksearchbox` or Samsung `com.samsung.android.bixby.agent`) via `ComponentName`, bypassing Friday's internal `RecognitionService` assistant registration stub.
 - **`WhisperEngine.kt`**:
-  - JNI bridge to `whisper.cpp` capable of offline transcription of raw audio buffers received from the BLE pendant.
-  - Configured with hallucination suppression parameters (`suppress_blank = true`, `suppress_nst = true`, `no_context = true`, `single_segment = true`, `temperature = 0.0f`).
-  - Gated by audio RMS energy check (`rms >= 0.003f`, `maxPeak >= 0.015f`) to eliminate transcription of silence/noise.
+  - JNI bridge to `whisper.cpp` running **`ggml-base.en-q5_1.bin`** (bundled ~57 MB English model) or optional user-downloaded **`ggml-small.en-q5_1.bin`** (~182 MB) selected/reloaded live via `ModelManager.getWhisperModelPath()`.
+  - Paired with `DictationAudioProcessor.preprocessAudio()` (DC removal, `0.004f` silence trim + `250ms` padding, RMS loudness normalization `targetRms = 0.09f`, and `tanh` soft limiter above `0.85f`).
+- **`FalsePositiveCollector.kt` & Option B Data Collection (`FridayBleWearableManager` + `FridayService`)**:
+  - Streams continuous 16 kHz PCM from the pendant over BLE (`0x11`) with O(1) RAM bypass (`dataCollectionMode = true`) while running silent `WakeWordDetector.feedFloatStream()`.
+  - Saves 2.0s `fp_trigger_*.wav` windows and 15s `bg_*.wav` campus noise segments to external app storage (`files/false_positives`) for ingestion into `train_pendant_wakeword.py` via `scripts/ingest_false_positives.py`.
 - **`WakeWordDetector.kt` (Phone Barge-In & Optional Idle KWS)**:
   - Runs the same zero-false-alarm `PhoneticWakeWordNetV2` (`wakeword_model.h`) natively via `friday_jni.cpp` (`predictWakeWordNative`) with DC-removed AC VAD (`MIN_SPEECH_RMS = 110f`, `VAD_MULTIPLIER = 1.35f`) and multi-frame confirmation (`2` consecutive `>= 0.90` with `avg >= 0.92`, OR `3` consecutive `>= 0.82` with `latest >= 0.85`).
   - During `SPEAKING` of substantial responses (`>= 45` chars or streaming LLM), runs in barge-in mode alongside `AcousticEchoCanceler`.
@@ -169,8 +171,8 @@ The Android application is organized under package namespace `com.friday.assista
 ### 4.5 Automation & Device Tools (`automation/` & `tools/`)
 - **`FridayAccessibilityService`**:
   - Injected accessibility nodes with `dispatchGesture` for hardware-level coordinate taps (`dispatchTap(x, y)`), scrolling, screen reading, and biometric-preserving screen locking (`GLOBAL_ACTION_LOCK_SCREEN`).
-- **`PaymentModeManager`, `PaymentModeTileService` & `PaymentModeRestoreReceiver`**:
-  - Uses one-time ADB-granted `WRITE_SECURE_SETTINGS` to temporarily pause `ENABLED_ACCESSIBILITY_SERVICES`, `ACCESSIBILITY_ENABLED`, and `DEVELOPMENT_SETTINGS_ENABLED` for 60 seconds (via Quick Settings tile or Settings UI) when opening banking/payment apps, automatically restoring the snapshot via `AlarmManager`.
+- **`PaymentModeManager`, `PaymentModeTileService`, `PaymentModeRestoreReceiver` & Foreground Banking Watcher**:
+  - Uses ADB-granted `WRITE_SECURE_SETTINGS` to temporarily pause `ENABLED_ACCESSIBILITY_SERVICES`, `ACCESSIBILITY_ENABLED`, and `DEVELOPMENT_SETTINGS_ENABLED` for **3 minutes (`180_000L`)** via Quick Settings tile, Settings toggle, or automatic foreground detection of 20 banking/UPI packages inside `FridayAccessibilityService` (falling back to `disableSelf()` if `WRITE_SECURE_SETTINGS` is ungranted), automatically restoring the snapshot via `AlarmManager` + `Handler`.
 - **Tools**: Fully decoupled tool implementations executing system intents, content provider queries, live sports feeds (`SportsScoreTool`), and UI interactions.
 
 ---

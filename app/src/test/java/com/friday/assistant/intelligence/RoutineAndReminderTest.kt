@@ -232,5 +232,55 @@ class RoutineAndReminderTest {
             combined,
             com.friday.assistant.core.PaymentModeManager.resolveServicesToRestore(combined, fridayComponent)
         )
+        assertEquals(
+            180_000L,
+            com.friday.assistant.core.PaymentModeManager.DEFAULT_RESTORE_DELAY_MS
+        )
+        assertEquals(
+            true,
+            com.friday.assistant.core.PaymentModeManager.isBankingPackage("com.google.android.apps.nbu.paisa.user")
+        )
+        assertEquals(
+            true,
+            com.friday.assistant.core.PaymentModeManager.isBankingPackage("com.phonepe.app")
+        )
+        assertEquals(
+            false,
+            com.friday.assistant.core.PaymentModeManager.isBankingPackage("com.spotify.music")
+        )
+    }
+
+    @Test
+    fun `false positive collector writes valid 16kHz mono PCM WAV header`() {
+        val header = com.friday.assistant.audio.FalsePositiveCollector.buildWavHeader(pcmDataBytes = 64000)
+        assertEquals(44, header.size)
+        assertEquals("RIFF", String(header.copyOfRange(0, 4), Charsets.US_ASCII))
+        assertEquals("WAVE", String(header.copyOfRange(8, 12), Charsets.US_ASCII))
+        assertEquals("fmt ", String(header.copyOfRange(12, 16), Charsets.US_ASCII))
+        assertEquals("data", String(header.copyOfRange(36, 40), Charsets.US_ASCII))
+
+        val pcmBytes = com.friday.assistant.audio.FalsePositiveCollector.floatSamplesToPcm16Bytes(
+            floatArrayOf(0f, 0.5f, -0.5f, 1.5f)
+        )
+        assertEquals(8, pcmBytes.size)
+    }
+
+    @Test
+    fun `dictation audio preprocessAudio removes DC bias, trims silence, and boosts quiet speech`() {
+        val samples = FloatArray(48_000) { 0.25f } // DC bias +0.25
+        for (i in 16_000 until 32_000) {
+            samples[i] = 0.25f + kotlin.math.sin(i * 0.1f) * 0.015f
+        }
+        val out = com.friday.assistant.audio.DictationAudioProcessor.preprocessAudio(samples)
+        // Should be trimmed from 48,000 down to ~24,000 (16,000 speech + 2 * 4000 pad)
+        assertTrue(out.size in 22_000..26_000)
+        var sumSq = 0.0
+        for (s in out) {
+            assertTrue(kotlin.math.abs(s) <= 1.0f)
+            sumSq += s * s
+        }
+        val outRms = kotlin.math.sqrt(sumSq / out.size)
+        // Quiet 0.015f sine wave is boosted significantly toward target RMS (0.09f)
+        assertTrue(outRms > 0.05)
     }
 }

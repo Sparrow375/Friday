@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.friday.assistant.ble.FridayBleWearableManager
 import com.friday.assistant.core.AccessibilityHelper
+import com.friday.assistant.core.ModelManager
 import com.friday.assistant.core.PaymentModeManager
 import com.friday.assistant.ui.screens.components.FridayCard
 import com.friday.assistant.ui.screens.components.FridaySectionHeader
@@ -111,6 +112,7 @@ fun SettingsScreen(
     val cricketTeams by viewModel.cricketTeams.collectAsState()
     val footballTeams by viewModel.footballTeams.collectAsState()
     val paymentModeActive by viewModel.isPaymentModeActive.collectAsState()
+    val dataStats by viewModel.dataCollectionStats.collectAsState()
     val themeConfig by ThemeStore.configFlow.collectAsState()
 
     var newTeamInput by remember { mutableStateOf("") }
@@ -319,6 +321,45 @@ fun SettingsScreen(
 
             HorizontalDivider(color = colors.cardBorder, modifier = Modifier.padding(vertical = 10.dp))
             SettingToggleRow(
+                title = "Use Phone Mic After Pendant Wake",
+                subtitle = "After pendant hears 'Friday', capture speech on phone mic (helps in loud halls)",
+                checked = prefs.usePhoneMicAfterWake,
+                onCheckedChange = viewModel::setUsePhoneMicAfterWake
+            )
+
+            HorizontalDivider(color = colors.cardBorder, modifier = Modifier.padding(vertical = 10.dp))
+            SettingToggleRow(
+                title = "College Data Collection (Option B)",
+                subtitle = "Streams all pendant audio to phone, silently captures 2s false triggers + ambient clips",
+                checked = prefs.dataCollectionMode,
+                onCheckedChange = viewModel::setDataCollectionMode
+            )
+            if (prefs.dataCollectionMode || dataStats.triggerCount > 0 || dataStats.bgCount > 0) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "${dataStats.triggerCount} triggers • ${dataStats.bgCount} ambient clips • ${String.format("%.1f", dataStats.storageMb)} MB",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (prefs.dataCollectionMode) colors.secondary else colors.textSecondary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = { viewModel.refreshDataCollectionStats() }) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Refresh", color = colors.primary)
+                    }
+                    if (dataStats.triggerCount > 0 || dataStats.bgCount > 0) {
+                        TextButton(onClick = { viewModel.clearDataCollectionClips() }) {
+                            Text("Clear Clips", color = colors.errorAccent)
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = colors.cardBorder, modifier = Modifier.padding(vertical = 10.dp))
+            SettingToggleRow(
                 title = "Morning & Evening Digest",
                 subtitle = "Post concise reminder, calendar & score summary notification",
                 checked = prefs.digestEnabled,
@@ -390,11 +431,64 @@ fun SettingsScreen(
         // 4. On-Device Brain Models
         FridaySectionHeader(title = "On-Device AI Models")
         FridayCard {
+            val whisperDetail = if (models.whisperTier == ModelManager.WHISPER_TIER_SMALL_EN && models.smallWhisperDownloaded) {
+                "ggml-small.en-q5_1 (~182 MB EN • Active)"
+            } else {
+                "ggml-base.en-q5_1 (~57 MB EN • Active)"
+            }
             ModelStatusRow(
                 title = "Whisper STT",
-                detail = "ggml-tiny-q5_1 (ARM64 NEON)",
+                detail = whisperDetail,
                 ready = models.whisperLoaded
             )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = models.whisperTier == ModelManager.WHISPER_TIER_BASE_EN,
+                    onClick = { viewModel.setWhisperTier(ModelManager.WHISPER_TIER_BASE_EN) },
+                    label = { Text("Base EN (57 MB)") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = colors.primaryMuted,
+                        selectedLabelColor = colors.textPrimary
+                    )
+                )
+                FilterChip(
+                    selected = models.whisperTier == ModelManager.WHISPER_TIER_SMALL_EN && models.smallWhisperDownloaded,
+                    onClick = { viewModel.setWhisperTier(ModelManager.WHISPER_TIER_SMALL_EN) },
+                    label = {
+                        Text(if (models.smallWhisperDownloaded) "Small EN (182 MB)" else "Download Small EN")
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = colors.primaryMuted,
+                        selectedLabelColor = colors.textPrimary
+                    )
+                )
+            }
+            if (models.smallWhisperDownloading) {
+                Spacer(modifier = Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { models.smallWhisperProgress },
+                    color = colors.primary,
+                    trackColor = colors.surfaceElevated,
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Downloading Whisper Small EN... ${(models.smallWhisperProgress * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.secondary
+                )
+            } else if (!models.smallWhisperError.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Whisper download error: ${models.smallWhisperError}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.errorAccent
+                )
+            }
             HorizontalDivider(color = colors.cardBorder, modifier = Modifier.padding(vertical = 10.dp))
 
             ModelStatusRow(
@@ -565,7 +659,7 @@ fun SettingsScreen(
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "Clears Accessibility & Developer Options for 60s before opening banking apps, then auto-restores.",
+                        text = "Clears Accessibility & Developer Options for 3 min before opening banking apps, then auto-restores.",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textSecondary
                     )
@@ -629,11 +723,19 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = if (paymentModeActive) "Restore Accessibility Now" else "Enable Payment Mode (60s)",
+                        text = if (paymentModeActive) "Restore Accessibility Now" else "Enable Payment Mode (3 min)",
                         color = Color.White
                     )
                 }
             }
+
+            HorizontalDivider(color = colors.cardBorder, modifier = Modifier.padding(vertical = 10.dp))
+            SettingToggleRow(
+                title = "Auto-Pause on Banking Apps",
+                subtitle = "Detects GPay, PhonePe, Paytm, HDFC, SBI, ICICI, etc. and enables Payment Mode automatically",
+                checked = prefs.autoDetectBankingApps,
+                onCheckedChange = viewModel::setAutoDetectBankingApps
+            )
 
             Spacer(modifier = Modifier.height(6.dp))
             Text(

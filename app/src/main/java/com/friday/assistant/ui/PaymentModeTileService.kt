@@ -37,7 +37,7 @@ class PaymentModeTileService : TileService() {
             is PaymentModeManager.ToggleResult.Enabled -> {
                 Toast.makeText(
                     this,
-                    "Payment Mode ON — paused for 60s (tap tile again to restore)",
+                    "Payment Mode ON — paused for 3 min (tap tile again to restore)",
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -94,7 +94,7 @@ class PaymentModeTileService : TileService() {
                     val rem = PaymentModeManager.remainingSeconds(this)
                     if (rem > 0) "Paused (${rem}s left)" else "Restoring..."
                 }
-                else -> "Tap to pause (60s)"
+                else -> "Tap to pause (3m)"
             }
         }
         tile.updateTile()

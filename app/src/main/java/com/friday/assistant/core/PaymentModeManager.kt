@@ -32,10 +32,50 @@ object PaymentModeManager {
     private const val KEY_PREV_SERVICES = "prev_enabled_services"
     private const val KEY_PREV_ACCESSIBILITY = "prev_accessibility_enabled"
     private const val KEY_PREV_DEV_SETTINGS = "prev_dev_settings"
+    private const val KEY_AUTO_DETECT_BANKING = "auto_detect_banking"
 
     const val ACTION_RESTORE_PAYMENT_MODE = "com.friday.assistant.ACTION_RESTORE_PAYMENT_MODE"
-    const val DEFAULT_RESTORE_DELAY_MS = 60_000L
+    const val DEFAULT_RESTORE_DELAY_MS = 180_000L // 3 minutes
     const val ADB_GRANT_COMMAND = "adb shell pm grant com.friday.assistant android.permission.WRITE_SECURE_SETTINGS"
+
+    val BANKING_APP_PACKAGES: Set<String> = setOf(
+        "com.google.android.apps.nbu.paisa.user", // Google Pay
+        "com.phonepe.app",                        // PhonePe
+        "net.one97.paytm",                        // Paytm
+        "in.org.npci.upiapp",                     // BHIM
+        "com.dreamplug.androidapp",               // CRED
+        "com.snapwork.hdfc",                      // HDFC Bank
+        "com.hdfc.hdfcnow",                       // HDFC PayZapp / Now
+        "com.csam.icici.bank.imobile",            // ICICI iMobile
+        "com.sbi.lotusintouch",                   // SBI YONO
+        "com.sbi.SBIFreedomPlus",                 // SBI YONO Lite
+        "com.axis.mobile",                        // Axis Mobile
+        "com.kotak.bank.mobile",                  // Kotak Mobile Banking
+        "com.msf.kbank.mobile",                   // Kotak811
+        "com.bankofbaroda.mconnect",              // bob World
+        "com.bob.upi",                            // bob UPI
+        "com.canarabank.mobility",                // Canara ai1
+        "com.mobikwik_new",                       // MobiKwik
+        "com.freecharge.android",                 // Freecharge
+        "com.jupiter.money",                      // Jupiter
+        "com.fi.money",                           // Fi Money
+        "com.razorpay.payments.app"               // Razorpay
+    )
+
+    fun isBankingPackage(packageName: String?): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        return packageName in BANKING_APP_PACKAGES
+    }
+
+    fun isAutoDetectEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_DETECT_BANKING, true)
+    }
+
+    fun setAutoDetectEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_DETECT_BANKING, enabled).apply()
+    }
 
     private const val ALARM_REQUEST_CODE = 4401
 

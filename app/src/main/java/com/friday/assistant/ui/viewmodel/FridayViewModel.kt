@@ -80,6 +80,11 @@ data class SystemPermissionsState(
 
 data class ModelsStatusState(
     val whisperLoaded: Boolean = false,
+    val whisperTier: String = ModelManager.WHISPER_TIER_BASE_EN,
+    val smallWhisperDownloaded: Boolean = false,
+    val smallWhisperDownloading: Boolean = false,
+    val smallWhisperProgress: Float = 0f,
+    val smallWhisperError: String? = null,
     val nluLoaded: Boolean = false,
     val llmLoaded: Boolean = false,
     val llmPath: String = "",
@@ -88,6 +93,13 @@ data class ModelsStatusState(
     val llmDownloadError: String? = null,
     val copyingFileName: String = "",
     val copyingProgress: Float = -1f
+)
+
+data class DataCollectionStatsState(
+    val triggerCount: Int = 0,
+    val bgCount: Int = 0,
+    val storageMb: Float = 0f,
+    val outputDirPath: String = ""
 )
 
 data class AssistantPrefsState(
@@ -99,8 +111,11 @@ data class AssistantPrefsState(
     val hapticFeedbackEnabled: Boolean = true,
     val audioChimeEnabled: Boolean = true,
     val bleWearableEnabled: Boolean = true,
+    val usePhoneMicAfterWake: Boolean = false,
+    val dataCollectionMode: Boolean = false,
     val useLlm: Boolean = true,
-    val digestEnabled: Boolean = true
+    val digestEnabled: Boolean = true,
+    val autoDetectBankingApps: Boolean = true
 )
 
 class FridayViewModel(application: Application) : AndroidViewModel(application) {
@@ -173,6 +188,9 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     private val _prefs = MutableStateFlow(readPrefsSnapshot())
     val prefs: StateFlow<AssistantPrefsState> = _prefs.asStateFlow()
 
+    private val _dataCollectionStats = MutableStateFlow(readDataCollectionStats())
+    val dataCollectionStats: StateFlow<DataCollectionStatsState> = _dataCollectionStats.asStateFlow()
+
     // Assistant Chat
     private val _chatMessages = MutableStateFlow(
         listOf(
@@ -211,11 +229,14 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         _models.update {
             it.copy(
                 whisperLoaded = modelManager.isWhisperLoaded(),
+                whisperTier = modelManager.getSelectedWhisperTier(),
+                smallWhisperDownloaded = modelManager.isSmallWhisperDownloaded(),
                 nluLoaded = modelManager.isNluLoaded(),
                 llmLoaded = modelManager.isLlmLoaded(),
                 llmPath = modelManager.getLlmModelPath()
             )
         }
+        _dataCollectionStats.value = readDataCollectionStats()
         _cricketTeams.value = SportsPrefs.getCricketTeams(appContext)
         _footballTeams.value = SportsPrefs.getFootballTeams(appContext)
         PaymentModeManager.isPaymentModeActive(appContext)
@@ -225,7 +246,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     fun togglePaymentMode() {
         val msg = when (val res = PaymentModeManager.togglePaymentMode(appContext)) {
             is PaymentModeManager.ToggleResult.Enabled ->
-                "Payment Mode ON — Accessibility & Dev Options paused for 60s"
+                "Payment Mode ON — Accessibility & Dev Options paused for 3 min"
             PaymentModeManager.ToggleResult.Restored ->
                 "Payment Mode OFF — Friday Accessibility restored"
             PaymentModeManager.ToggleResult.MissingWriteSecureSettings ->
@@ -486,6 +507,94 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         _prefs.update { it.copy(digestEnabled = enabled) }
     }
 
+    fun setAutoDetectBankingApps(enabled: Boolean) {
+        PaymentModeManager.setAutoDetectEnabled(appContext, enabled)
+        _prefs.update { it.copy(autoDetectBankingApps = enabled) }
+    }
+
+    fun setUsePhoneMicAfterWake(enabled: Boolean) = updateAssistantPref("use_phone_mic_after_pendant_wake", enabled) {
+        _prefs.update { it.copy(usePhoneMicAfterWake = enabled) }
+    }
+
+    fun setDataCollectionMode(enabled: Boolean) = updateAssistantPref("data_collection_mode", enabled) {
+        _prefs.update { it.copy(dataCollectionMode = enabled) }
+        FridayService.setDataCollectionEnabled(enabled)
+        val intent = Intent(appContext, FridayService::class.java).apply {
+            action = FridayService.ACTION_TOGGLE_DATA_COLLECTION
+            putExtra(FridayService.EXTRA_DATA_COLLECTION_ENABLED, enabled)
+        }
+        try {
+            appContext.startService(intent)
+        } catch (_: Exception) {
+        }
+        refreshDataCollectionStats()
+    }
+
+    fun refreshDataCollectionStats() {
+        _dataCollectionStats.value = readDataCollectionStats()
+    }
+
+    fun clearDataCollectionClips() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val collector = com.friday.assistant.audio.FalsePositiveCollector.forContext(appContext)
+            val removed = collector.clearAll()
+            _dataCollectionStats.value = readDataCollectionStats()
+            withContext(Dispatchers.Main) {
+                Toast.makeText(appContext, "Deleted $removed captured WAV clips", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun setWhisperTier(tier: String) {
+        if (tier == ModelManager.WHISPER_TIER_SMALL_EN && !modelManager.isSmallWhisperDownloaded()) {
+            downloadSmallWhisperModel()
+            return
+        }
+        modelManager.setSelectedWhisperTier(tier)
+        _models.update {
+            it.copy(
+                whisperTier = modelManager.getSelectedWhisperTier(),
+                whisperLoaded = modelManager.isWhisperLoaded()
+            )
+        }
+        FridayService.reloadWhisperModel()
+        notifyServiceAction(FridayService.ACTION_RELOAD_WHISPER)
+        Toast.makeText(
+            appContext,
+            "Switched Whisper to ${modelManager.getSelectedWhisperTier()}",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun downloadSmallWhisperModel() {
+        if (_models.value.smallWhisperDownloading) return
+        _models.update {
+            it.copy(smallWhisperDownloading = true, smallWhisperProgress = 0f, smallWhisperError = null)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            modelManager.downloadSmallWhisperModel(
+                onProgress = { progress ->
+                    _models.update { it.copy(smallWhisperProgress = progress) }
+                },
+                onFinished = { success, error ->
+                    _models.update {
+                        it.copy(
+                            smallWhisperDownloading = false,
+                            smallWhisperError = error,
+                            smallWhisperDownloaded = success || modelManager.isSmallWhisperDownloaded(),
+                            whisperTier = modelManager.getSelectedWhisperTier(),
+                            whisperLoaded = modelManager.isWhisperLoaded()
+                        )
+                    }
+                    if (success) {
+                        FridayService.reloadWhisperModel()
+                        notifyServiceAction(FridayService.ACTION_RELOAD_WHISPER)
+                    }
+                }
+            )
+        }
+    }
+
     fun triggerBleReconnect() {
         if (bleManager.hasPermissions()) {
             bleManager.setEnabled(false)
@@ -672,9 +781,30 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     private fun readModelsSnapshot(): ModelsStatusState {
         return ModelsStatusState(
             whisperLoaded = modelManager.isWhisperLoaded(),
+            whisperTier = modelManager.getSelectedWhisperTier(),
+            smallWhisperDownloaded = modelManager.isSmallWhisperDownloaded(),
             nluLoaded = modelManager.isNluLoaded(),
             llmLoaded = modelManager.isLlmLoaded(),
             llmPath = modelManager.getLlmModelPath()
+        )
+    }
+
+    private fun readDataCollectionStats(): DataCollectionStatsState {
+        val dir = appContext.getExternalFilesDir("false_positives") ?: File(appContext.filesDir, "false_positives")
+        val files = dir.listFiles()?.filter { it.extension.equals("wav", ignoreCase = true) }.orEmpty()
+        var triggers = 0
+        var bgs = 0
+        var bytes = 0L
+        for (f in files) {
+            bytes += f.length()
+            if (f.name.startsWith("fp_trigger_")) triggers++
+            else if (f.name.startsWith("bg_")) bgs++
+        }
+        return DataCollectionStatsState(
+            triggerCount = triggers,
+            bgCount = bgs,
+            storageMb = bytes / (1024f * 1024f),
+            outputDirPath = dir.absolutePath
         )
     }
 
@@ -690,8 +820,11 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             hapticFeedbackEnabled = p.getBoolean("haptic_feedback_enabled", true),
             audioChimeEnabled = p.getBoolean("audio_chime_enabled", true),
             bleWearableEnabled = p.getBoolean("ble_wearable_enabled", true),
+            usePhoneMicAfterWake = p.getBoolean("use_phone_mic_after_pendant_wake", false),
+            dataCollectionMode = p.getBoolean("data_collection_mode", false),
             useLlm = mp.getBoolean("use_llm", true),
-            digestEnabled = ProactiveDigestWorker.isEnabled(appContext)
+            digestEnabled = ProactiveDigestWorker.isEnabled(appContext),
+            autoDetectBankingApps = PaymentModeManager.isAutoDetectEnabled(appContext)
         )
     }
 

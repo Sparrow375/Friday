@@ -153,18 +153,23 @@ dependencies {
 
 val downloadWhisperModelTask = tasks.register("downloadWhisperModel") {
     val assetsDir = file("src/main/assets")
-    val whisperFile = File(assetsDir, "ggml-tiny-q5_1.bin")
+    val whisperFile = File(assetsDir, "ggml-base.en-q5_1.bin")
     
-    inputs.property("url", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin")
+    inputs.property("url", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin")
     outputs.file(whisperFile)
     
     doLast {
         if (!assetsDir.exists()) {
             assetsDir.mkdirs()
         }
+        val legacyTiny = File(assetsDir, "ggml-tiny-q5_1.bin")
+        if (legacyTiny.exists()) {
+            println("Removing legacy ggml-tiny-q5_1.bin from assets...")
+            legacyTiny.delete()
+        }
         if (!whisperFile.exists()) {
-            println("Downloading Whisper model from Hugging Face...")
-            val url = URL("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin")
+            println("Downloading Whisper base.en-q5_1 model from Hugging Face...")
+            val url = URL("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin")
             val connection = url.openConnection()
             connection.connect()
             val inputStream = connection.getInputStream()
@@ -175,9 +180,9 @@ val downloadWhisperModelTask = tasks.register("downloadWhisperModel") {
                 inputStream.close()
                 outputStream.close()
             }
-            println("Whisper model downloaded successfully.")
+            println("Whisper base.en-q5_1 model downloaded successfully.")
         } else {
-            println("Whisper model already exists, skipping download.")
+            println("Whisper base.en-q5_1 model already exists, skipping download.")
         }
     }
 }
