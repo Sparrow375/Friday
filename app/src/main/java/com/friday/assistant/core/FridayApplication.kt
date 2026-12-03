@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.friday.assistant.audio.AudioCaptureManager
+import com.friday.assistant.audio.DataCollectionCoordinator
 import com.friday.assistant.core.db.FridayDatabase
 import com.friday.assistant.core.native.LlamaEngine
 import com.friday.assistant.core.native.WhisperEngine
@@ -41,6 +42,7 @@ class FridayApplication : Application() {
         // service is recreated (e.g. after crash / OS kill + restart).
         val memoryManager by lazy { MemoryManager(instance) }
         val agentCore by lazy { AgentCore(instance, memoryManager) }
+        val dataCollectionCoordinator by lazy { DataCollectionCoordinator(instance) }
     }
 
     override fun onCreate() {
@@ -48,6 +50,9 @@ class FridayApplication : Application() {
         instance = this
         FridayLogger.init(this)
         FridayLogger.i(TAG, "Initializing Project Friday Application")
+
+        // Ensure Option B data collection BLE listener is active even before FridayService binds
+        dataCollectionCoordinator.refreshStats()
 
         // Initialize Database
         database = FridayDatabase.getDatabase(this)

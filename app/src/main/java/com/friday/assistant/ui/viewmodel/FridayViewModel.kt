@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -188,8 +189,18 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     private val _prefs = MutableStateFlow(readPrefsSnapshot())
     val prefs: StateFlow<AssistantPrefsState> = _prefs.asStateFlow()
 
-    private val _dataCollectionStats = MutableStateFlow(readDataCollectionStats())
-    val dataCollectionStats: StateFlow<DataCollectionStatsState> = _dataCollectionStats.asStateFlow()
+    val dataCollectionStats: StateFlow<DataCollectionStatsState> = combine(
+        FridayApplication.dataCollectionCoordinator.triggerCount,
+        FridayApplication.dataCollectionCoordinator.bgClipCount,
+        FridayApplication.dataCollectionCoordinator.storageBytes
+    ) { triggers, bgs, bytes ->
+        DataCollectionStatsState(
+            triggerCount = triggers,
+            bgCount = bgs,
+            storageMb = bytes / (1024f * 1024f),
+            outputDirPath = FridayApplication.dataCollectionCoordinator.collector.getOutputDirectory().absolutePath
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), readDataCollectionStats())
 
     // Assistant Chat
     private val _chatMessages = MutableStateFlow(
@@ -236,7 +247,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 llmPath = modelManager.getLlmModelPath()
             )
         }
-        _dataCollectionStats.value = readDataCollectionStats()
+        FridayApplication.dataCollectionCoordinator.refreshStats()
         _cricketTeams.value = SportsPrefs.getCricketTeams(appContext)
         _footballTeams.value = SportsPrefs.getFootballTeams(appContext)
         PaymentModeManager.isPaymentModeActive(appContext)
@@ -516,29 +527,19 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         _prefs.update { it.copy(usePhoneMicAfterWake = enabled) }
     }
 
-    fun setDataCollectionMode(enabled: Boolean) = updateAssistantPref("data_collection_mode", enabled) {
+    fun setDataCollectionMode(enabled: Boolean) {
         _prefs.update { it.copy(dataCollectionMode = enabled) }
-        FridayService.setDataCollectionEnabled(enabled)
-        val intent = Intent(appContext, FridayService::class.java).apply {
-            action = FridayService.ACTION_TOGGLE_DATA_COLLECTION
-            putExtra(FridayService.EXTRA_DATA_COLLECTION_ENABLED, enabled)
-        }
-        try {
-            appContext.startService(intent)
-        } catch (_: Exception) {
-        }
-        refreshDataCollectionStats()
+        FridayApplication.dataCollectionCoordinator.setEnabled(enabled)
+        FridayApplication.dataCollectionCoordinator.refreshStats()
     }
 
     fun refreshDataCollectionStats() {
-        _dataCollectionStats.value = readDataCollectionStats()
+        FridayApplication.dataCollectionCoordinator.refreshStats()
     }
 
     fun clearDataCollectionClips() {
         viewModelScope.launch(Dispatchers.IO) {
-            val collector = com.friday.assistant.audio.FalsePositiveCollector.forContext(appContext)
-            val removed = collector.clearAll()
-            _dataCollectionStats.value = readDataCollectionStats()
+            val removed = FridayApplication.dataCollectionCoordinator.clearAll()
             withContext(Dispatchers.Main) {
                 Toast.makeText(appContext, "Deleted $removed captured WAV clips", Toast.LENGTH_SHORT).show()
             }

@@ -67,7 +67,7 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         }
 
         fun setDataCollectionEnabled(enabled: Boolean) {
-            instance?.setDataCollectionEnabledInternal(enabled)
+            FridayApplication.dataCollectionCoordinator.setEnabled(enabled)
         }
 
         fun reloadBleWearable() {
@@ -95,11 +95,7 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
     private lateinit var speechToTextHelper: SpeechToTextHelper
     private var wakeWordDetector: com.friday.assistant.audio.WakeWordDetector? = null
     private var dictationStopDetector: com.friday.assistant.audio.WakeWordDetector? = null
-    private var dataCollectionWakeDetector: com.friday.assistant.audio.WakeWordDetector? = null
-    private var falsePositiveCollector: com.friday.assistant.audio.FalsePositiveCollector? = null
     private var bleWearableManager: com.friday.assistant.ble.FridayBleWearableManager? = null
-    @Volatile
-    private var isDataCollectionActive = false
     
     private var overlayManager: OverlayManager? = null
     private var tts: TextToSpeech? = null
@@ -217,15 +213,6 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         dictationStopDetector = com.friday.assistant.audio.WakeWordDetector(this, modelManager) {
             onDictationWakeWordDetected()
         }
-        falsePositiveCollector = com.friday.assistant.audio.FalsePositiveCollector.forContext(this)
-        dataCollectionWakeDetector = com.friday.assistant.audio.WakeWordDetector(
-            context = this,
-            modelManager = modelManager,
-            onWakeWordDetected = {},
-            onWakeWordDetectedWithScore = { score ->
-                falsePositiveCollector?.onWakeWordTrigger(score)
-            }
-        )
 
         // 8. Setup BLE Wearable Manager (Seeed Studio XIAO nRF52840 Sense)
         bleWearableManager = com.friday.assistant.ble.FridayBleWearableManager.getInstance(this).apply {
@@ -237,9 +224,6 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
             }
             onAudioChunkReceived = { chunkIdx, chunkSamples ->
                 onWearableAudioChunkReceived(chunkIdx, chunkSamples)
-            }
-            onDataCollectionChunkReceived = { chunkSamples ->
-                onDataCollectionAudioChunk(chunkSamples)
             }
             onCommandAudioReceived = { audioSamples ->
                 onWearableAudioCommandReceived(audioSamples)
@@ -261,14 +245,9 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
             onCommandTextReceived = { text ->
                 onWearableTextCommandReceived(text)
             }
-            // Pre-load Whisper & resume 0x11 data collection stream whenever pendant connects
+            // Pre-load Whisper once pendant connects so first voice command incurs zero model-load latency
             connectionState.onEach { connState ->
                 if (connState == com.friday.assistant.ble.FridayBleWearableManager.ConnectionState.CONNECTED) {
-                    if (isDataCollectionActive) {
-                        com.friday.assistant.core.FridayLogger.i(TAG, "BLE connected while Data Collection Mode active — auto-starting 0x11 stream")
-                        setDataCollectionMode(true)
-                        sendControlByte(0x11)
-                    }
                     serviceScope.launch(Dispatchers.IO) {
                         val whisperEngine = FridayApplication.whisperEngine
                         if (!whisperEngine.isModelLoaded()) {
@@ -292,10 +271,6 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         // Models are loaded on-demand to minimize startup RAM and battery consumption
         startWakeWordListening()
         reloadBleWearableInternal()
-        val prefs = getSharedPreferences("friday_assistant_prefs", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("data_collection_mode", false)) {
-            setDataCollectionEnabledInternal(true)
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -314,7 +289,7 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
             reloadBleWearableInternal()
         } else if (action == ACTION_TOGGLE_DATA_COLLECTION) {
             val enabled = intent.getBooleanExtra(EXTRA_DATA_COLLECTION_ENABLED, false)
-            setDataCollectionEnabledInternal(enabled)
+            FridayApplication.dataCollectionCoordinator.setEnabled(enabled)
         } else if (action == ACTION_RELOAD_WHISPER) {
             reloadWhisperModelInternal()
         } else if (action == ACTION_SPEAK_REMINDER) {
@@ -850,8 +825,6 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
         stopWakeWordListening()
         wakeWordDetector?.shutdown()
         dictationStopDetector?.shutdown()
-        dataCollectionWakeDetector?.shutdown()
-        falsePositiveCollector?.flushPartialBackground()
         bleWearableManager?.setEnabled(false)
         speechToTextHelper.destroy()
         overlayManager?.destroyOverlay()
@@ -882,41 +855,6 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
                 com.friday.assistant.core.FridayLogger.i(TAG, "Reloaded Whisper model ($path): ok=$ok")
             }
         }
-    }
-
-    fun setDataCollectionEnabledInternal(enabled: Boolean) {
-        if (isDataCollectionActive == enabled) return
-        isDataCollectionActive = enabled
-        getSharedPreferences("friday_assistant_prefs", Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean("data_collection_mode", enabled)
-            .apply()
-
-        val connected = bleWearableManager?.connectionState?.value ==
-            com.friday.assistant.ble.FridayBleWearableManager.ConnectionState.CONNECTED
-
-        if (enabled) {
-            com.friday.assistant.core.FridayLogger.i(TAG, "Enabling Option B Data Collection Mode (connected=$connected)")
-            dataCollectionWakeDetector?.startListening()
-            bleWearableManager?.setDataCollectionMode(true)
-            if (connected) {
-                bleWearableManager?.sendControlByte(0x11)
-            }
-        } else {
-            com.friday.assistant.core.FridayLogger.i(TAG, "Disabling Option B Data Collection Mode")
-            dataCollectionWakeDetector?.stopListening()
-            falsePositiveCollector?.flushPartialBackground()
-            bleWearableManager?.setDataCollectionMode(false)
-            if (connected) {
-                bleWearableManager?.sendControlByte(0x12)
-            }
-        }
-    }
-
-    private fun onDataCollectionAudioChunk(chunkSamples: FloatArray) {
-        if (!isDataCollectionActive) return
-        falsePositiveCollector?.feedChunk(chunkSamples)
-        dataCollectionWakeDetector?.feedFloatStream(chunkSamples)
     }
 
     private var lastWearableWakeTriggerMs = 0L
@@ -1064,8 +1002,8 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
     }
 
     private fun startContinuousDictation() {
-        if (isDataCollectionActive) {
-            setDataCollectionEnabledInternal(false)
+        if (FridayApplication.dataCollectionCoordinator.isActive()) {
+            FridayApplication.dataCollectionCoordinator.setEnabled(false)
         }
         val bleConnected = bleWearableManager?.connectionState?.value ==
             com.friday.assistant.ble.FridayBleWearableManager.ConnectionState.CONNECTED
@@ -1308,7 +1246,7 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
     private fun onWearableWakeWordTriggered() {
         val prefs = getSharedPreferences("friday_assistant_prefs", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("assistant_enabled", true)) return
-        if (isDataCollectionActive) {
+        if (FridayApplication.dataCollectionCoordinator.isActive()) {
             com.friday.assistant.core.FridayLogger.d(TAG, "Suppressing pendant wake overlay — Option B Data Collection Mode is active")
             return
         }
@@ -1359,7 +1297,7 @@ class FridayService : VoiceInteractionService(), TextToSpeech.OnInitListener {
     private fun onWearableAudioStreamStarted() {
         val prefs = getSharedPreferences("friday_assistant_prefs", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("assistant_enabled", true)) return
-        if (isDataCollectionActive) return
+        if (FridayApplication.dataCollectionCoordinator.isActive()) return
 
         // Drop rogue or unauthenticated audio streams — overlay only opens for confirmed wake words or dictation
         if (!isPendantWakeActive && !isContinuousDictationActive) {

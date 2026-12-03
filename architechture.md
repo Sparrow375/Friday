@@ -141,8 +141,8 @@ The Android application is organized under package namespace `com.friday.assista
 - **`WhisperEngine.kt`**:
   - JNI bridge to `whisper.cpp` running **`ggml-base.en-q5_1.bin`** (bundled ~57 MB English model) or optional user-downloaded **`ggml-small.en-q5_1.bin`** (~182 MB) selected/reloaded live via `ModelManager.getWhisperModelPath()`.
   - Paired with `DictationAudioProcessor.preprocessAudio()` (DC removal, `0.004f` silence trim + `250ms` padding, RMS loudness normalization `targetRms = 0.09f`, and `tanh` soft limiter above `0.85f`).
-- **`FalsePositiveCollector.kt` & Option B Data Collection (`FridayBleWearableManager` + `FridayService`)**:
-  - Streams continuous 16 kHz PCM from the pendant over BLE (`0x11`) with O(1) RAM bypass (`dataCollectionMode = true`) while running silent `WakeWordDetector.feedFloatStream()`.
+- **`DataCollectionCoordinator.kt` & `FalsePositiveCollector.kt` (Option B Data Collection)**:
+  - Hosted inside `FridayApplication` (`FridayBleWearableManager` + `WakeWordDetector`) so continuous 16 kHz PCM streaming over BLE (`0x11`) with O(1) RAM bypass (`dataCollectionMode = true`) works regardless of whether `FridayService` is bound as default assistant, auto-resuming `0x11` on BLE reconnect.
   - Saves 2.0s `fp_trigger_*.wav` windows and 15s `bg_*.wav` campus noise segments to external app storage (`files/false_positives`) for ingestion into `train_pendant_wakeword.py` via `scripts/ingest_false_positives.py`.
 - **`WakeWordDetector.kt` (Phone Barge-In & Optional Idle KWS)**:
   - Runs the same zero-false-alarm `PhoneticWakeWordNetV2` (`wakeword_model.h`) natively via `friday_jni.cpp` (`predictWakeWordNative`) with DC-removed AC VAD (`MIN_SPEECH_RMS = 110f`, `VAD_MULTIPLIER = 1.35f`) and multi-frame confirmation (`2` consecutive `>= 0.90` with `avg >= 0.92`, OR `3` consecutive `>= 0.82` with `latest >= 0.85`).
