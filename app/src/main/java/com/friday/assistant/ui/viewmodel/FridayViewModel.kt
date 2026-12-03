@@ -21,6 +21,7 @@ import com.friday.assistant.core.AccessibilityHelper
 import com.friday.assistant.core.FridayApplication
 import com.friday.assistant.core.FridayLogger
 import com.friday.assistant.core.ModelManager
+import com.friday.assistant.core.PaymentModeManager
 import com.friday.assistant.core.db.BriefItemEntity
 import com.friday.assistant.core.db.MemoryEntity
 import com.friday.assistant.core.db.NoteEntity
@@ -71,7 +72,8 @@ data class SystemPermissionsState(
     val hasPhone: Boolean = false,
     val hasLocation: Boolean = false,
     val hasBluetooth: Boolean = false,
-    val hasNotificationListener: Boolean = false
+    val hasNotificationListener: Boolean = false,
+    val hasWriteSecureSettings: Boolean = false
 ) {
     val coreReady: Boolean get() = hasMic && hasOverlay && hasAssistantRole
 }
@@ -142,6 +144,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     val bleDeviceName: StateFlow<String?> = bleManager.deviceName
     val bleBatteryPercent: StateFlow<Int?> = bleManager.batteryPercent
     val bleBatteryMillivolts: StateFlow<Int?> = bleManager.batteryMillivolts
+    val isPaymentModeActive: StateFlow<Boolean> = PaymentModeManager.isActiveFlow
 
     // Dashboard Live Data
     private val _sportsCards = MutableStateFlow<List<SportsScoreCard>>(emptyList())
@@ -215,7 +218,23 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         }
         _cricketTeams.value = SportsPrefs.getCricketTeams(appContext)
         _footballTeams.value = SportsPrefs.getFootballTeams(appContext)
+        PaymentModeManager.isPaymentModeActive(appContext)
         refreshTodayCalendar()
+    }
+
+    fun togglePaymentMode() {
+        val msg = when (val res = PaymentModeManager.togglePaymentMode(appContext)) {
+            is PaymentModeManager.ToggleResult.Enabled ->
+                "Payment Mode ON — Accessibility & Dev Options paused for 60s"
+            PaymentModeManager.ToggleResult.Restored ->
+                "Payment Mode OFF — Friday Accessibility restored"
+            PaymentModeManager.ToggleResult.MissingWriteSecureSettings ->
+                "Run the ADB grant command first to enable Payment Mode"
+            is PaymentModeManager.ToggleResult.Error ->
+                "Payment Mode error: ${res.message}"
+        }
+        Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+        refreshSystemStatus()
     }
 
     fun refreshDashboardFeeds(forceSports: Boolean = false) {
@@ -645,7 +664,8 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
             },
-            hasNotificationListener = listenerEnabled
+            hasNotificationListener = listenerEnabled,
+            hasWriteSecureSettings = PaymentModeManager.hasWriteSecureSettings(appContext)
         )
     }
 

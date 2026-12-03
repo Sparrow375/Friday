@@ -215,4 +215,22 @@ class RoutineAndReminderTest {
             com.friday.assistant.audio.DictationAudioProcessor.stripTrailingDictationStop("Testing one two three. Friday, stop.")
         )
     }
+
+    @Test
+    fun `payment mode restores saved accessibility services or defaults to Friday service`() {
+        val fridayComponent = com.friday.assistant.core.AccessibilityHelper.SERVICE_ID
+        assertEquals(
+            fridayComponent,
+            com.friday.assistant.core.PaymentModeManager.resolveServicesToRestore(null, fridayComponent)
+        )
+        assertEquals(
+            fridayComponent,
+            com.friday.assistant.core.PaymentModeManager.resolveServicesToRestore("   ", fridayComponent)
+        )
+        val combined = "$fridayComponent:com.example/com.example.OtherService"
+        assertEquals(
+            combined,
+            com.friday.assistant.core.PaymentModeManager.resolveServicesToRestore(combined, fridayComponent)
+        )
+    }
 }

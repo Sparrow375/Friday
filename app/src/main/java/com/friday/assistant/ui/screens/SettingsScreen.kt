@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.friday.assistant.ble.FridayBleWearableManager
 import com.friday.assistant.core.AccessibilityHelper
+import com.friday.assistant.core.PaymentModeManager
 import com.friday.assistant.ui.screens.components.FridayCard
 import com.friday.assistant.ui.screens.components.FridaySectionHeader
 import com.friday.assistant.ui.screens.components.StatusPill
@@ -109,6 +110,7 @@ fun SettingsScreen(
     val bleBatteryMv by viewModel.bleBatteryMillivolts.collectAsState()
     val cricketTeams by viewModel.cricketTeams.collectAsState()
     val footballTeams by viewModel.footballTeams.collectAsState()
+    val paymentModeActive by viewModel.isPaymentModeActive.collectAsState()
     val themeConfig by ThemeStore.configFlow.collectAsState()
 
     var newTeamInput by remember { mutableStateOf("") }
@@ -543,6 +545,102 @@ fun SettingsScreen(
                     context.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}")))
                 }
             }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // 5b. Payment Mode (Banking Compatibility)
+        FridaySectionHeader(title = "Payment Mode (Banking)")
+        FridayCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = "Auto-Pause Accessibility & Dev Mode",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "Clears Accessibility & Developer Options for 60s before opening banking apps, then auto-restores.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                }
+                StatusPill(
+                    label = when {
+                        paymentModeActive -> "PAUSED"
+                        perms.hasWriteSecureSettings -> "READY"
+                        else -> "ADB NEEDED"
+                    },
+                    active = paymentModeActive || perms.hasWriteSecureSettings
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (!perms.hasWriteSecureSettings) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.cardBorder, RoundedCornerShape(10.dp))
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = PaymentModeManager.ADB_GRANT_COMMAND,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = colors.textPrimary
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                            cm?.setPrimaryClip(
+                                android.content.ClipData.newPlainText("ADB Command", PaymentModeManager.ADB_GRANT_COMMAND)
+                            )
+                            Toast.makeText(context, "Copied ADB grant command", Toast.LENGTH_SHORT).show()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Copy ADB Command", color = Color.White)
+                    }
+                    OutlinedButton(onClick = { viewModel.refreshSystemStatus() }) {
+                        Text("Re-check", color = colors.textPrimary)
+                    }
+                }
+            } else {
+                Button(
+                    onClick = { viewModel.togglePaymentMode() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (paymentModeActive) colors.secondary else colors.primary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (paymentModeActive) "Restore Accessibility Now" else "Enable Payment Mode (60s)",
+                        color = Color.White
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Tip: Add the 'Payment Mode' Quick Settings tile from your notification shade for one-tap toggling before payments.",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textTertiary
+            )
         }
 
         Spacer(modifier = Modifier.height(16.dp))

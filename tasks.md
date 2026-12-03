@@ -208,3 +208,11 @@
 - [x] 151. Fix `FridayService.kt` phone-mic continuous dictation auto-restart on `SpeechToTextHelper` silence/no-match errors and add unit tests in `RoutineAndReminderTest.kt`
 - [x] 152. Run `./gradlew testDebugUnitTest assembleDebug`, install APK onto connected Galaxy S24 via `adb install -r`, verify `"Friday, listen"` + `"Friday, stop"` live via `adb logcat` (`71` words transcribed & saved cleanly), update `context.md` & `tasks.md`, commit and push to `origin/main`
 - [x] 153. Silence unmatched voice command fallback (`shouldDismissOverlay = true` in `AgentCore.kt`) so false-positive triggers quietly dismiss without speaking `"I couldn't match a device command..."`
+
+## Payment Mode Quick Settings Tile & `WRITE_SECURE_SETTINGS` Manager
+
+- [x] 154. Declare `WRITE_SECURE_SETTINGS`, register `PaymentModeTileService` and `PaymentModeRestoreReceiver` in `AndroidManifest.xml`, and add `ic_qs_payment_mode.xml` vector icon
+- [x] 155. Implement `PaymentModeManager.kt` (snapshots & clears `ENABLED_ACCESSIBILITY_SERVICES`, `ACCESSIBILITY_ENABLED`, and `DEVELOPMENT_SETTINGS_ENABLED`, then auto-restores after 60s via `AlarmManager` + `Handler` backup)
+- [x] 156. Implement `PaymentModeTileService.kt` (Quick Settings Tile with active/inactive state, live countdown subtitle, and instant tap-to-restore) and `PaymentModeRestoreReceiver.kt`
+- [x] 157. Add `hasWriteSecureSettings`, Payment Mode status, ADB command copy helper, and toggle button to `FridayViewModel.kt` and `SettingsScreen.kt`
+- [x] 158. Add unit tests, verify `./gradlew testDebugUnitTest assembleDebug --no-daemon`, update `context.md` & `architechture.md`, commit and push to `origin/main`

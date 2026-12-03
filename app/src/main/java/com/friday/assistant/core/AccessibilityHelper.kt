@@ -5,7 +5,7 @@ import android.provider.Settings
 import android.text.TextUtils
 
 object AccessibilityHelper {
-    private const val SERVICE_ID = "com.friday.assistant/com.friday.assistant.automation.FridayAccessibilityService"
+    const val SERVICE_ID = "com.friday.assistant/com.friday.assistant.automation.FridayAccessibilityService"
 
     fun isFridayAccessibilityEnabled(context: Context): Boolean {
         val enabled = Settings.Secure.getString(

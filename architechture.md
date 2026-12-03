@@ -169,6 +169,8 @@ The Android application is organized under package namespace `com.friday.assista
 ### 4.5 Automation & Device Tools (`automation/` & `tools/`)
 - **`FridayAccessibilityService`**:
   - Injected accessibility nodes with `dispatchGesture` for hardware-level coordinate taps (`dispatchTap(x, y)`), scrolling, screen reading, and biometric-preserving screen locking (`GLOBAL_ACTION_LOCK_SCREEN`).
+- **`PaymentModeManager`, `PaymentModeTileService` & `PaymentModeRestoreReceiver`**:
+  - Uses one-time ADB-granted `WRITE_SECURE_SETTINGS` to temporarily pause `ENABLED_ACCESSIBILITY_SERVICES`, `ACCESSIBILITY_ENABLED`, and `DEVELOPMENT_SETTINGS_ENABLED` for 60 seconds (via Quick Settings tile or Settings UI) when opening banking/payment apps, automatically restoring the snapshot via `AlarmManager`.
 - **Tools**: Fully decoupled tool implementations executing system intents, content provider queries, live sports feeds (`SportsScoreTool`), and UI interactions.
 
 ---

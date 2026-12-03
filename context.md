@@ -971,5 +971,11 @@ The project uses a clean package namespace `com.friday.assistant`:
               - **Verification**: `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL in 20s`, all unit tests passed), installed on Galaxy S24 (`RZCX521P60R`) via `adb install -r`, and verified live via `adb logcat` (`"Friday, listen"` -> `52.9s` stream -> `"Friday, stop."` auto-stopped -> `4` VAD utterances -> `71` words transcribed & saved cleanly).
             - **Silent Unmatched Voice Command Fallback (December 2026 - Part 39)**:
               - Updated `AgentCore.processQuery()` unmatched fallback to return `shouldDismissOverlay = true`, so `FridayService` immediately dismisses the overlay and returns to `IDLE` without speaking `"I couldn't match a device command for that..."` on false triggers, while chat UI (`FridayViewModel`) still displays the fallback hint for typed queries.
+            - **Payment Mode Quick Settings Tile & `WRITE_SECURE_SETTINGS` Self-Management (December 2026 - Part 40)**:
+              - **Banking Compatibility Toggle (`PaymentModeManager.kt`, `PaymentModeTileService.kt`, `PaymentModeRestoreReceiver.kt`)**:
+                - Declared `WRITE_SECURE_SETTINGS` in `AndroidManifest.xml` (granted once via `adb shell pm grant com.friday.assistant android.permission.WRITE_SECURE_SETTINGS`, persisting across reboots).
+                - Added `PaymentModeTileService` (`"Payment Mode"` Quick Settings tile) and Settings UI card (`FridayViewModel.kt`, `SettingsScreen.kt`) with ADB grant status check + one-tap command copy.
+                - Enabling Payment Mode snapshots current `ENABLED_ACCESSIBILITY_SERVICES`, `ACCESSIBILITY_ENABLED`, and `DEVELOPMENT_SETTINGS_ENABLED`, writes `""` / `0` / `0` so banking/UPI apps see clean state, and auto-restores via a 60-second `AlarmManager` + `Handler` timer (or immediately on second tap).
+              - **Verification**: Added unit test in `RoutineAndReminderTest.kt`; `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL in 21s`, all 18 tests passed).
 
 

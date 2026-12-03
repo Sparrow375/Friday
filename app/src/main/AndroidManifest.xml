@@ -19,6 +19,7 @@
 
     <!-- System Settings & Controls -->
     <uses-permission android:name="android.permission.WRITE_SETTINGS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
@@ -193,6 +194,18 @@
             </intent-filter>
         </service>
 
+        <!-- Quick Settings Tile for Payment Mode (temporarily pauses Accessibility & Dev Options) -->
+        <service
+            android:name="com.friday.assistant.ui.PaymentModeTileService"
+            android:label="Payment Mode"
+            android:icon="@drawable/ic_qs_payment_mode"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- Receiver for Boot Auto-Start -->
         <receiver
             android:name="com.friday.assistant.core.BootReceiver"
@@ -200,6 +213,16 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Receiver for 60s Payment Mode Auto-Restore -->
+        <receiver
+            android:name="com.friday.assistant.core.PaymentModeRestoreReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.friday.assistant.ACTION_RESTORE_PAYMENT_MODE" />
             </intent-filter>
         </receiver>
 
