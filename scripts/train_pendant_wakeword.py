@@ -1008,13 +1008,9 @@ def main():
                 sc = sc * random.uniform(0.55, 1.85)
                 train_specs.append(extract_log_mel_spectrogram(sc.astype(np.float32)))
                 train_labels.append(0.0)
-        for bgc in (train_bg_college + train_college_slices):
+        for bgc in (train_bg_college + train_college_slices)[:400]:
             train_specs.append(extract_log_mel_spectrogram(bgc))
             train_labels.append(0.0)
-            for _ in range(2):
-                sc = bgc * random.uniform(0.50, 1.75)
-                train_specs.append(extract_log_mel_spectrogram(sc.astype(np.float32)))
-                train_labels.append(0.0)
 
     print("  Generating 5,500 hard mixed Speech-on-Music & Multi-Speaker Crowd Babble negatives...", flush=True)
     all_neg_speech = speech_train_pool + raw_synth_neg + train_user_speech + train_rw_speech

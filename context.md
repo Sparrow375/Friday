@@ -1013,5 +1013,12 @@ The project uses a clean package namespace `com.friday.assistant`:
                 - `py -3.14 scripts\test_pendant_model.py`: **`179/179 (100.0%)`** user `"Friday"` recall (`Mean=0.9707`), **`38/38 (100.0%)`** unseen `"Friday"` & `+3dB` music recall, **`0`** triggers across unseen music, TV/cough, silence, JFK, TTS, user negative speech, and tones.
                 - `py -3.14 scripts\compile_pendant.py`: `0` errors.
                 - `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon`: `BUILD SUCCESSFUL in 19s`, all `20` unit tests passed, installed onto `RZCX521P60R` (`Performing Streamed Install: Success`).
+            - **Dec 04 Domain-Balanced Wake-Word Retrain (December 2026 - Part 44)**:
+              - **Root Cause of Narrow Peaks (`23:46:44/59`)**: Injecting `7,900` Dec-04 ambient copies (`2,634 × 3`) with `0` Dec-04 positive `"Friday"` samples compressed the CNN's Dec-04 activation plateau to isolated single-frame spikes rejected by multi-frame confirmation (`2 consecutive >= 0.90`).
+              - **Fix**: Extracted `4` Dec-04 `"Friday"` positive slices (`friday_user_dec04_*.wav` from `23:37:42`, `23:37:57`, `23:46:44`, holding out `bg_20261204_234659.wav` as unseen live validation) and capped `college_bg` ambient slices in `scripts/train_pendant_wakeword.py` at `400` 1x samples while retaining all `6` afternoon hard-trigger slices and campus noise mixing under positives.
+              - **Verification**:
+                - Unseen live `bg_20261204_234659.wav`: **14 consecutive hits at `0.942–0.972`** (and `0/905 RW_Val_FA@0.65` in Pass 2).
+                - `py -3.14 scripts\test_pendant_model.py`: **`183/183 (100.0%)`** user recall (`Mean=0.9685`), **`39/39 (100.0%)`** unseen `"Friday"` recall (`Shift -400ms/-250ms/0ms = 100.0%`) & `+3dB` loud music recall, **`0`** false triggers on unseen music/TV/silence/JFK/TTS/user negatives/tones.
+                - `py -3.14 scripts\compile_pendant.py`: `0` errors; `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` passed cleanly and installed onto `RZCX521P60R`.
 
 
