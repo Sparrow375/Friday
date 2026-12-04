@@ -7,11 +7,13 @@ import com.friday.assistant.core.ModelManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 
 /**
  * Application-scoped coordinator for Option B College False-Positive Data Collection.
@@ -58,18 +60,25 @@ class DataCollectionCoordinator(private val appContext: Context) {
             }
         }
 
-        bleManager.connectionState.onEach { state ->
-            if (state == FridayBleWearableManager.ConnectionState.CONNECTED && _isActive.value) {
-                FridayLogger.i(TAG, "BLE connected while Data Collection Mode active — auto-starting 0x11 stream")
+        bleManager.characteristicsReady.onEach { ready ->
+            if (ready && _isActive.value) {
+                FridayLogger.i(TAG, "BLE characteristics ready while Data Collection Mode active — auto-starting 0x11 stream")
                 bleManager.setDataCollectionMode(true)
                 bleManager.sendControlByte(0x11)
+                scope.launch {
+                    delay(2_500L)
+                    if (_isActive.value && bleManager.characteristicsReady.value && !bleManager.isAudioStreaming.value) {
+                        FridayLogger.w(TAG, "0x11 stream not active after 2.5s — resending 0x11")
+                        bleManager.sendControlByte(0x11)
+                    }
+                }
             }
         }.launchIn(scope)
 
         if (_isActive.value) {
             wakeDetector.startListening()
             bleManager.setDataCollectionMode(true)
-            if (bleManager.connectionState.value == FridayBleWearableManager.ConnectionState.CONNECTED) {
+            if (bleManager.characteristicsReady.value) {
                 bleManager.sendControlByte(0x11)
             }
         }
@@ -85,20 +94,20 @@ class DataCollectionCoordinator(private val appContext: Context) {
             .putBoolean(KEY_ENABLED, enabled)
             .apply()
 
-        val connected = bleManager.connectionState.value == FridayBleWearableManager.ConnectionState.CONNECTED
+        val ready = bleManager.characteristicsReady.value
         if (enabled) {
-            FridayLogger.i(TAG, "Enabling Option B Data Collection Mode (connected=$connected)")
+            FridayLogger.i(TAG, "Enabling Option B Data Collection Mode (ready=$ready)")
             wakeDetector.startListening()
             bleManager.setDataCollectionMode(true)
-            if (connected) {
+            if (ready) {
                 bleManager.sendControlByte(0x11)
             }
         } else {
-            FridayLogger.i(TAG, "Disabling Option B Data Collection Mode (connected=$connected)")
+            FridayLogger.i(TAG, "Disabling Option B Data Collection Mode (ready=$ready)")
             wakeDetector.stopListening()
             collector.flushPartialBackground()
             bleManager.setDataCollectionMode(false)
-            if (connected) {
+            if (ready) {
                 bleManager.sendControlByte(0x12)
             }
         }

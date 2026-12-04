@@ -82,6 +82,9 @@ class FridayBleWearableManager private constructor(private val context: Context)
     private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
 
+    private val _characteristicsReady = MutableStateFlow(false)
+    val characteristicsReady: StateFlow<Boolean> = _characteristicsReady.asStateFlow()
+
     private val _deviceName = MutableStateFlow<String?>(null)
     val deviceName: StateFlow<String?> = _deviceName.asStateFlow()
 
@@ -416,6 +419,7 @@ class FridayBleWearableManager private constructor(private val context: Context)
             FridayLogger.w(TAG, "Error closing GATT: ${e.message}", e)
         }
         activeGatt = null
+        _characteristicsReady.value = false
         _connectionState.value = ConnectionState.DISCONNECTED
         _deviceName.value = null
         _batteryPercent.value = null
@@ -428,12 +432,14 @@ class FridayBleWearableManager private constructor(private val context: Context)
             FridayLogger.d(TAG, "onConnectionStateChange: status=$status, newState=$newState")
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 FridayLogger.i(TAG, "Connected to Friday-Wearable GATT server. Requesting MTU 512 and High Priority...")
+                _characteristicsReady.value = false
                 _connectionState.value = ConnectionState.CONNECTED
                 gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
                 gatt?.requestMtu(512)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 FridayLogger.w(TAG, "Disconnected from Friday-Wearable GATT server.")
                 clearGattWriteQueue()
+                _characteristicsReady.value = false
                 _connectionState.value = ConnectionState.DISCONNECTED
                 _batteryPercent.value = null
                 _batteryMillivolts.value = null
@@ -484,6 +490,7 @@ class FridayBleWearableManager private constructor(private val context: Context)
         private fun subscribeNextCharacteristic(gatt: BluetoothGatt) {
             val char = pendingSubscriptions.pollFirst() ?: run {
                 FridayLogger.i(TAG, "All wearable characteristics subscribed successfully! Ready for wake-word and audio.")
+                _characteristicsReady.value = true
                 return
             }
 

@@ -856,11 +856,31 @@ def main():
     train_rw_chaos, ho_rw_chaos = split_rw("rw_chaos_*.wav")
     train_rw_music, ho_rw_music = split_rw("rw_music_*.wav")
     train_rw_speech, ho_rw_speech = split_rw("rw_speech_*.wav")
+    train_fp_college, ho_fp_college = split_rw("fp_college_*.wav")
+    train_bg_college, ho_bg_college = split_rw("bg_college_*.wav")
     print(f"\nReal-World Negatives Loaded (85% Train / 15% Internal Val):")
     print(f"  rw_chatter: {len(train_rw_chatter)} train | {len(ho_rw_chatter)} val")
     print(f"  rw_chaos:   {len(train_rw_chaos)} train | {len(ho_rw_chaos)} val")
     print(f"  rw_music:   {len(train_rw_music)} train | {len(ho_rw_music)} val")
     print(f"  rw_speech:  {len(train_rw_speech)} train | {len(ho_rw_speech)} val")
+    print(f"  fp_college: {len(train_fp_college)} train | {len(ho_fp_college)} val")
+    print(f"  bg_college: {len(train_bg_college)} train | {len(ho_bg_college)} val")
+
+    # 3c. Load College Ambient 15s Clips (Contiguous 80% Train / 20% UNSEEN Hold-out)
+    college_raw_files = sorted(list(Path("dataset/raw_recordings").glob("college_bg_*.wav")))
+    train_college_slices, holdout_college_slices = [], []
+    if college_raw_files:
+        split_idx = max(1, int(len(college_raw_files) * 0.80))
+        for idx_cf, cf in enumerate(college_raw_files):
+            raw_c = load_wav(cf)
+            if len(raw_c) < TOTAL_SAMPLES:
+                continue
+            slices = [raw_c[st : st + TOTAL_SAMPLES] for st in range(0, len(raw_c) - TOTAL_SAMPLES + 1, 1280 * 4)]
+            if idx_cf < split_idx:
+                train_college_slices.extend(slices)
+            else:
+                holdout_college_slices.extend(slices)
+        print(f"  college_bg: {len(train_college_slices)} train slices | {len(holdout_college_slices)} STRICT UNSEEN hold-out slices")
 
     # 4. Contiguous-Block Split of Continuous Ambient/Music Recordings (1.5s gap prevents overlap!)
     raw_silence_files = sorted(list(Path("dataset/raw_recordings").glob("silence_continuous_*.wav")))
@@ -897,7 +917,7 @@ def main():
         jfk_holdout_chunks = [jfk_audio[i : i + TOTAL_SAMPLES] for i in range(0, len(jfk_audio) - TOTAL_SAMPLES + 1, 1280)]
         print(f"  JFK speech (100% UNSEEN): {len(jfk_holdout_chunks)} hold-out windows")
 
-    room_noise_pool = [n for n in (raw_user_noise + train_ambient_slices + train_rw_chatter + train_rw_chaos) if len(n) >= TOTAL_SAMPLES]
+    room_noise_pool = [n for n in (raw_user_noise + train_ambient_slices + train_rw_chatter + train_rw_chaos + train_college_slices + train_bg_college) if len(n) >= TOTAL_SAMPLES]
     music_noise_pool = train_music_slices + train_rw_music
 
     # ==================== Build Training Tensor Dataset ====================
@@ -976,9 +996,29 @@ def main():
             train_specs.append(extract_log_mel_spectrogram(sc.astype(np.float32)))
             train_labels.append(0.0)
 
+    # D2. College Captured False Positives & Campus Ambient Clips
+    if train_fp_college or train_bg_college or train_college_slices:
+        print(f"  Injecting college data: {len(train_fp_college)} false-trigger slices (4x) + {len(train_bg_college) + len(train_college_slices)} ambient slices...", flush=True)
+        for fp in train_fp_college:
+            train_specs.append(extract_log_mel_spectrogram(fp))
+            train_labels.append(0.0)
+            for _ in range(4):
+                shift = random.randint(-4800, 4800)
+                sc = np.roll(fp, shift) if shift != 0 else fp.copy()
+                sc = sc * random.uniform(0.55, 1.85)
+                train_specs.append(extract_log_mel_spectrogram(sc.astype(np.float32)))
+                train_labels.append(0.0)
+        for bgc in (train_bg_college + train_college_slices):
+            train_specs.append(extract_log_mel_spectrogram(bgc))
+            train_labels.append(0.0)
+            for _ in range(2):
+                sc = bgc * random.uniform(0.50, 1.75)
+                train_specs.append(extract_log_mel_spectrogram(sc.astype(np.float32)))
+                train_labels.append(0.0)
+
     print("  Generating 5,500 hard mixed Speech-on-Music & Multi-Speaker Crowd Babble negatives...", flush=True)
     all_neg_speech = speech_train_pool + raw_synth_neg + train_user_speech + train_rw_speech
-    all_bg_pool = music_noise_pool + train_ambient_slices + train_rw_chatter + train_rw_chaos
+    all_bg_pool = music_noise_pool + train_ambient_slices + train_rw_chatter + train_rw_chaos + train_college_slices + train_bg_college
     for _ in range(5500):
         sp = random.choice(all_neg_speech)
         # 2-to-4 speaker crowd babble overlap (45%)
@@ -1055,7 +1095,7 @@ def main():
     ho_jfk_t = chunks_to_gated_tensor(jfk_holdout_chunks)
     ho_tts_t = chunks_to_gated_tensor(holdout_tts)
     ho_usp_t = chunks_to_gated_tensor(holdout_user_speech)
-    ho_rw_all = ho_rw_chatter + ho_rw_chaos + ho_rw_music + ho_rw_speech
+    ho_rw_all = ho_rw_chatter + ho_rw_chaos + ho_rw_music + ho_rw_speech + ho_fp_college + ho_bg_college + holdout_college_slices
     ho_rw_t = chunks_to_gated_tensor(ho_rw_all)
     if ho_rw_chatter:
         ho_pos_chatter = [mix_at_snr(p, ho_rw_chatter[i % len(ho_rw_chatter)], 3.0) for i, p in enumerate(holdout_pos)]
