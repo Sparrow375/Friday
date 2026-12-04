@@ -1005,5 +1005,13 @@ The project uses a clean package namespace `com.friday.assistant`:
                 - `py -3.14 scripts\test_realworld_false_positives.py`: `4` un-gated / `4` firmware-sim triggers across `120.9 min` real-world audio (`0` triggers across DEMAND cafeteria/hallway/meeting/office/restaurant/station, DEMAND chaos, ESC-50, MUSAN noise, and LibriSpeech clean/other).
                 - `py -3.14 scripts\compile_pendant.py`: `0` errors.
                 - `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon`: `BUILD SUCCESSFUL in 58s`, all `20` unit tests passed, installed onto `RZCX521P60R` (`Performing Streamed Install: Success`).
+            - **Poisoned Test-Clip Removal, Data-Collection Timeout Fix & Clean Wake-Word Retrain (December 2026 - Part 43)**:
+              - **Root Cause**: `6` slices from the `00:35 AM` test (`fp_college_fp_trigger_20261204_003541_*` & `003547_*`, recorded while intentionally saying `"Friday"` to test slicing) had been ingested into `dataset/pendant_wakeword/negative/`, suppressing live `"Friday"` predictions (`<= 0.4095`). Additionally `FridayBleWearableManager.resetStreamTimeout()` still armed `1800ms` timeout when `dataCollectionMode == true`.
+              - **Fixes**: Removed all `fp_college_fp_trigger_20261204_0035*` slices from `dataset/pendant_wakeword/negative/` (leaving only genuine Dec 04 `09:45–16:13` college captures), guarded `resetStreamTimeout()` with `if (!continuousDictationMode && !dataCollectionMode)`, and retrained `PhoneticWakeWordNetV2` (`wakeword_model.h`) cleanly.
+              - **Verification**:
+                - Live tonight `"Friday"` clip (`bg_20261204_233757.wav`) jumped from `0.3805` -> **`0.9468`** (`4` confirmed hits `>= 0.85`).
+                - `py -3.14 scripts\test_pendant_model.py`: **`179/179 (100.0%)`** user `"Friday"` recall (`Mean=0.9707`), **`38/38 (100.0%)`** unseen `"Friday"` & `+3dB` music recall, **`0`** triggers across unseen music, TV/cough, silence, JFK, TTS, user negative speech, and tones.
+                - `py -3.14 scripts\compile_pendant.py`: `0` errors.
+                - `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon`: `BUILD SUCCESSFUL in 19s`, all `20` unit tests passed, installed onto `RZCX521P60R` (`Performing Streamed Install: Success`).
 
 

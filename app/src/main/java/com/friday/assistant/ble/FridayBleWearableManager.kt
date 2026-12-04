@@ -572,7 +572,7 @@ class FridayBleWearableManager private constructor(private val context: Context)
 
     private fun resetStreamTimeout() {
         mainHandler.removeCallbacks(streamTimeoutRunnable)
-        if (!continuousDictationMode) {
+        if (!continuousDictationMode && !dataCollectionMode) {
             mainHandler.postDelayed(streamTimeoutRunnable, 1800L)
         }
     }
