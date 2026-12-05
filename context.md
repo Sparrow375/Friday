@@ -1028,5 +1028,12 @@ The project uses a clean package namespace `com.friday.assistant`:
                 - Unseen Dec 05 `1.2h` `holdout_bg` (`289` clips): `single >= 0.85` dropped `48 -> 22` (`-54%`), confirmed triggers dropped `11 -> 4` (`-64%`, `~9.1/hr -> ~3.3/hr`).
                 - `py -3.14 scripts\test_pendant_model.py`: **`179/179 (100.0%)`** user recall (`Mean=0.9722`), **`38/38 (100.0%)`** unseen `"Friday"` & `+3dB` music recall, **`0`** triggers across unseen music/TV/silence/JFK/TTS/tones; unseen live `bg_20261204_234659.wav` hit `12` frames `>= 0.80` (`0.970` max).
               - **Build & Deploy**: `py -3.14 scripts\compile_pendant.py` (`0` errors), `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 20/20 unit tests), and `adb install -r app-debug.apk` on `RZCX521P60R`.
+            - **Exhaustive 80ms Hard-Negative Mining Over Full 4.8h Dec 05 College Audio (December 2026 - Part 46)**:
+              - Added vectorized GPU Log-Mel extractor (`extract_log_mel_batch_gpu`, `1.01e-06` numerical parity with C++/CPU) in `scripts/train_pendant_wakeword.py` to scan all **`181,662`** active `80ms` sliding windows across all `1,150` `train_bg` clips (`4.8h`) + `59` `train_fp` raw triggers during Pass 2, mining **`2,365` real college hard negatives**.
+              - **Verification**:
+                - Unseen Dec 05 `1.20h` `holdout_bg` (`289` clips): `single >= 0.85` dropped `48 -> 4` (`-92%`), confirmed multi-frame triggers dropped **`11 -> 1` (`-91%`, `~0.8/hr`)**.
+                - Unseen Dec 05 `holdout_fp` (`14` clips): `single >= 0.85` dropped **`12 -> 1` (`-92%`)**, confirmed triggers `5 -> 1`.
+                - `py -3.14 scripts\test_pendant_model.py`: **`179/179 (100.0%)`** user recall (`Mean=0.9768`), **`38/38 (100.0%)`** unseen `"Friday"` & `+3dB` loud music recall, **`0`** triggers on unseen music/TV/silence/JFK/TTS/tones.
+                - `py -3.14 scripts\compile_pendant.py`: `0` errors; `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` passed and installed onto `RZCX521P60R`.
 
 

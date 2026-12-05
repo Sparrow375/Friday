@@ -118,6 +118,40 @@ def extract_log_mel_spectrogram(samples_float, check_gates=False):
     return np.clip(normalized, -2.0, 2.0).astype(np.float32)
 
 
+def extract_log_mel_batch_gpu(x_1d: np.ndarray, device, mel_t, win_t, stride: int = 1280, check_gates: bool = True):
+    """
+    Vectorized GPU Log-Mel extractor with 1e-6 numerical parity to extract_log_mel_spectrogram().
+    Scans every `stride`-sample window across long audio streams at ~20,000 windows/sec on RTX 5060 Ti.
+    """
+    if len(x_1d) < TOTAL_SAMPLES:
+        return None
+    w = np.lib.stride_tricks.sliding_window_view(x_1d, TOTAL_SAMPLES)[::stride]
+    if len(w) == 0:
+        return None
+    wt = torch.from_numpy(np.ascontiguousarray(w)).to(device)
+    wt = wt - wt.mean(dim=1, keepdim=True)
+    peak = wt.abs().max(dim=1).values
+    gate_peak = peak >= (300.0 / 32768.0)
+    scale = torch.where(peak > (300.0 / 32768.0), 0.5 / peak.clamp(min=1e-8), torch.ones_like(peak))
+    wt = wt * scale.unsqueeze(1)
+
+    frames = wt.unfold(1, FRAME_LEN, HOP_LEN) * win_t
+    mag = torch.fft.rfft(frames, dim=-1).abs()
+    mel = torch.matmul(mag, mel_t.T).transpose(1, 2)
+    log_mel = torch.log10(mel + 1e-5)
+
+    mean = log_mel.mean(dim=(1, 2), keepdim=True)
+    var = log_mel.var(dim=(1, 2), unbiased=False, keepdim=True)
+    gate_var = var.squeeze(1).squeeze(1) >= 0.052
+    std = torch.sqrt(torch.clamp(var, min=0.09))
+    norm = torch.clamp((log_mel - mean) / (2.5 * std), -2.0, 2.0)
+
+    if check_gates:
+        mask = gate_peak & gate_var
+        return norm[mask]
+    return norm
+
+
 # ==================== Audio Loading & SNR Augmentation ====================
 def load_wav(path):
     with wave.open(str(path), "rb") as wf:
@@ -1241,10 +1275,11 @@ def main():
     model.load_state_dict(best_weights)
     model.eval()
 
-    # ==================== Pass 2: Training-Only Hard-Negative Mining ====================
-    print("\n[Pass 2] Mining hard negatives strictly from training partitions...", flush=True)
-    mine_specs = []
-    # 1. Re-score existing training negatives
+    # ==================== Pass 2: Exhaustive 80ms Sliding-Window Mining ====================
+    print("\n[Pass 2] Exhaustively mining EVERY 80ms window across all 4.8h train_bg + train pools...", flush=True)
+    mel_gpu = torch.from_numpy(MEL_FBANK).to(device)
+    win_gpu = torch.from_numpy(HANNING_WINDOW).to(device)
+
     neg_indices = np.where(train_labels == 0.0)[0]
     existing_neg_t = torch.tensor(train_specs[neg_indices]).unsqueeze(1)
     hard_specs = []
@@ -1253,12 +1288,33 @@ def main():
             bx = existing_neg_t[st : st + 256].to(device)
             sc = torch.sigmoid(model(bx).squeeze(1)).cpu().numpy()
             for j, val in enumerate(sc):
-                if val >= 0.15:
+                if val >= 0.20:
                     hard_specs.append(train_specs[neg_indices[st + j]])
 
-    # 2. Generate 10,000 fresh training-only multi-speaker babble / Dec 05 chatter / music combos and mine hard ones
+    # Exhaustive 80ms scan of ALL 1,150 train_bg clips (~194,000 windows across 4.8 hours!)
+    exhaustive_mined = 0
+    exhaustive_scanned = 0
+    dec05_raw_fps = sorted(Path("dataset/college_capture_dec05").glob("fp_trigger_20261205_*.wav"))
+    dec05_train_raw_fps = dec05_raw_fps[: max(1, int(len(dec05_raw_fps) * 0.82))]
+    scan_files = list(train_dec05_bg_files) + list(dec05_train_raw_fps)
+    with torch.no_grad():
+        for sf in scan_files:
+            raw_x = load_wav(sf)
+            specs_gpu = extract_log_mel_batch_gpu(raw_x, device, mel_gpu, win_gpu, stride=1280, check_gates=True)
+            if specs_gpu is None or len(specs_gpu) == 0:
+                continue
+            exhaustive_scanned += len(specs_gpu)
+            scores = torch.sigmoid(model(specs_gpu.unsqueeze(1)).squeeze(1))
+            hits_idx = (scores >= 0.25).nonzero(as_tuple=True)[0]
+            if len(hits_idx) > 0:
+                mined_np = specs_gpu[hits_idx].cpu().numpy()
+                for sp_arr in mined_np:
+                    hard_specs.append(sp_arr)
+                    exhaustive_mined += 1
+
+    # Also generate 8,000 fresh synthetic babble / Dec 05 chatter / music combos and mine hard ones
     cand_specs = []
-    for _ in range(10000):
+    for _ in range(8000):
         r = random.random()
         if r < 0.20 and train_music_slices:
             m = random.choice(train_music_slices)
@@ -1267,7 +1323,6 @@ def main():
                 m = mix_at_snr(m, random.choice(train_dec05_bg_slices), random.uniform(-4.0, 10.0))
             cand_specs.append(extract_log_mel_spectrogram(m.astype(np.float32)))
         elif r < 0.65 and all_neg_speech:
-            # 3-4 speaker overlapping crowd babble + real college noise
             sp = random.choice(all_neg_speech)
             for _ in range(random.randint(2, 3)):
                 sp2 = random.choice(all_neg_speech)
@@ -1287,18 +1342,35 @@ def main():
             bx = cand_t[st : st + 256].to(device)
             sc = torch.sigmoid(model(bx).squeeze(1)).cpu().numpy()
             for j, val in enumerate(sc):
-                if val >= 0.15:
+                if val >= 0.25:
                     hard_specs.append(cand_specs[st + j])
                     mined_new += 1
 
-    print(f"  Mined {len(hard_specs)} hard negative windows ({mined_new} newly synthesized from train pools).", flush=True)
+    print(
+        f"  Scanned {exhaustive_scanned:,} active 80ms college windows -> mined {exhaustive_mined} real hard negatives "
+        f"(total hard specs: {len(hard_specs)}, synthetic={mined_new}).",
+        flush=True,
+    )
     if hard_specs:
+        # Cap extra negatives to keep training fast and balanced, and add matching noisy positive mixes
+        if len(hard_specs) > 4000:
+            random.shuffle(hard_specs)
+            hard_specs = hard_specs[:4000]
         hard_arr = np.array(hard_specs, dtype=np.float32)
-        # Repeat mined hard negatives 3x and combine with full training dataset
-        extra_x = np.repeat(hard_arr, 3, axis=0)
+        extra_x = np.repeat(hard_arr, 2, axis=0)
         extra_y = np.zeros(len(extra_x), dtype=np.float32)
-        ft_specs = np.concatenate([train_specs, extra_x], axis=0)
-        ft_labels = np.concatenate([train_labels, extra_y], axis=0)
+
+        # Balance with extra positive mixes over Dec 05 campus chatter so ChatRec stays high
+        extra_pos_specs = []
+        for _ in range(min(2000, max(500, len(extra_x) // 4))):
+            p_src = random.choice(train_pos)
+            aug_p = augment_positive(p_src, music_noise_pool, room_noise_pool)
+            extra_pos_specs.append(extract_log_mel_spectrogram(aug_p))
+        extra_pos_arr = np.array(extra_pos_specs, dtype=np.float32)
+        extra_pos_y = np.ones(len(extra_pos_arr), dtype=np.float32)
+
+        ft_specs = np.concatenate([train_specs, extra_x, extra_pos_arr], axis=0)
+        ft_labels = np.concatenate([train_labels, extra_y, extra_pos_y], axis=0)
         ft_loader = DataLoader(
             TensorDataset(torch.tensor(ft_specs).unsqueeze(1), torch.tensor(ft_labels)),
             batch_size=96,
