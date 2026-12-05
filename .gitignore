@@ -29,4 +29,6 @@ __pycache__/
 .chatledger/
 .vscode/
 dataset/college_capture*/
+dataset/dec05_processed/
+dataset/archive_hf_rw/
 

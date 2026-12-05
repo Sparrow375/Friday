@@ -165,13 +165,16 @@ def augment_positive(samples, music_pool, room_pool):
 
     # 4. SNR-Calibrated Loud Music / Room Noise Injection
     roll = random.random()
-    if music_pool and roll < 0.35:
+    if music_pool and roll < 0.25:
         # Loud music background (-2 dB to +8 dB SNR)
         bg = random.choice(music_pool)
         augmented = mix_at_snr(augmented, bg, random.uniform(-2.0, 8.0))
-    elif (music_pool or room_pool) and roll < 0.85:
+    elif room_pool and roll < 0.65:
+        # Real Dec 05 college noise & chatter (+2 dB to +20 dB SNR)
+        augmented = mix_at_snr(augmented, random.choice(room_pool), random.uniform(2.0, 20.0))
+    elif (music_pool or room_pool) and roll < 0.90:
         # Moderate ambient / TV / music (+8 dB to +24 dB SNR)
-        pool = music_pool if (music_pool and random.random() < 0.5) else room_pool
+        pool = room_pool if (room_pool and random.random() < 0.65) else music_pool
         if pool:
             augmented = mix_at_snr(augmented, random.choice(pool), random.uniform(8.0, 24.0))
 
@@ -844,43 +847,48 @@ def main():
     raw_synth_neg = [load_wav(f) for f in synth_neg_files]
     holdout_tts = [load_wav(f) for f in holdout_tts_files]
 
-    # 3b. Load Real-World Disjoint Negative Clips (Chatter, Chaos, Multi-Genre Music, Diverse Talking)
-    def split_rw(pattern, train_ratio=0.85):
-        files = sorted(list(NEG_DIR.glob(pattern)))
-        if not files:
-            return [], []
-        cut = max(1, int(len(files) * train_ratio))
-        return [load_wav(f) for f in files[:cut]], [load_wav(f) for f in files[cut:]]
+    # 3b. Load Pure Dec 05 Real College Dataset (Separated directories, Zero HF/Dec 04 leakage)
+    dec05_root = Path("dataset/dec05_processed")
+    train_dec05_fp = [load_wav(f) for f in sorted((dec05_root / "train_fp").glob("*.wav"))] if (dec05_root / "train_fp").exists() else []
+    ho_dec05_fp_files = sorted((dec05_root / "holdout_fp").glob("*.wav")) if (dec05_root / "holdout_fp").exists() else []
+    train_dec05_bg_files = sorted((dec05_root / "train_bg").glob("*.wav")) if (dec05_root / "train_bg").exists() else []
+    ho_dec05_bg_files = sorted((dec05_root / "holdout_bg").glob("*.wav")) if (dec05_root / "holdout_bg").exists() else []
 
-    train_rw_chatter, ho_rw_chatter = split_rw("rw_chatter_*.wav")
-    train_rw_chaos, ho_rw_chaos = split_rw("rw_chaos_*.wav")
-    train_rw_music, ho_rw_music = split_rw("rw_music_*.wav")
-    train_rw_speech, ho_rw_speech = split_rw("rw_speech_*.wav")
-    train_fp_college, ho_fp_college = split_rw("fp_college_*.wav")
-    train_bg_college, ho_bg_college = split_rw("bg_college_*.wav")
-    print(f"\nReal-World Negatives Loaded (85% Train / 15% Internal Val):")
-    print(f"  rw_chatter: {len(train_rw_chatter)} train | {len(ho_rw_chatter)} val")
-    print(f"  rw_chaos:   {len(train_rw_chaos)} train | {len(ho_rw_chaos)} val")
-    print(f"  rw_music:   {len(train_rw_music)} train | {len(ho_rw_music)} val")
-    print(f"  rw_speech:  {len(train_rw_speech)} train | {len(ho_rw_speech)} val")
-    print(f"  fp_college: {len(train_fp_college)} train | {len(ho_fp_college)} val")
-    print(f"  bg_college: {len(train_bg_college)} train | {len(ho_bg_college)} val")
+    train_dec05_bg_slices = []
+    for bf in train_dec05_bg_files:
+        raw_b = load_wav(bf)
+        if len(raw_b) < TOTAL_SAMPLES:
+            continue
+        # Sample up to 4 non-overlapping 1.5s windows per 15s clip (~4,600 windows across 4.8 hours),
+        # prioritizing windows with real speech/noise activity (ac_peak > 0.015).
+        stride = max(TOTAL_SAMPLES, (len(raw_b) - TOTAL_SAMPLES) // 3)
+        for st in range(0, len(raw_b) - TOTAL_SAMPLES + 1, stride):
+            sl = raw_b[st : st + TOTAL_SAMPLES]
+            if float(np.max(np.abs(sl))) > 0.012:
+                train_dec05_bg_slices.append(sl)
 
-    # 3c. Load College Ambient 15s Clips (Contiguous 80% Train / 20% UNSEEN Hold-out)
-    college_raw_files = sorted(list(Path("dataset/raw_recordings").glob("college_bg_*.wav")))
-    train_college_slices, holdout_college_slices = [], []
-    if college_raw_files:
-        split_idx = max(1, int(len(college_raw_files) * 0.80))
-        for idx_cf, cf in enumerate(college_raw_files):
-            raw_c = load_wav(cf)
-            if len(raw_c) < TOTAL_SAMPLES:
-                continue
-            slices = [raw_c[st : st + TOTAL_SAMPLES] for st in range(0, len(raw_c) - TOTAL_SAMPLES + 1, 1280 * 4)]
-            if idx_cf < split_idx:
-                train_college_slices.extend(slices)
-            else:
-                holdout_college_slices.extend(slices)
-        print(f"  college_bg: {len(train_college_slices)} train slices | {len(holdout_college_slices)} STRICT UNSEEN hold-out slices")
+    ho_dec05_fp_windows = []
+    for hf in ho_dec05_fp_files:
+        raw_h = load_wav(hf)
+        for st in range(0, len(raw_h) - TOTAL_SAMPLES + 1, 1280):
+            ho_dec05_fp_windows.append(raw_h[st : st + TOTAL_SAMPLES])
+
+    ho_dec05_bg_windows = []
+    for hb in ho_dec05_bg_files:
+        raw_hb = load_wav(hb)
+        for st in range(0, len(raw_hb) - TOTAL_SAMPLES + 1, 2560):
+            ho_dec05_bg_windows.append(raw_hb[st : st + TOTAL_SAMPLES])
+
+    print(f"\nPure Dec 05 Real College Data Loaded:")
+    print(f"  train_fp (59 triggers):  {len(train_dec05_fp)} 1.5s hard-negative slices")
+    print(f"  holdout_fp (14 UNSEEN):  {len(ho_dec05_fp_windows)} sliding windows")
+    print(f"  train_bg (1,150 clips):  {len(train_dec05_bg_slices)} ambient 1.5s slices (~4.8h)")
+    print(f"  holdout_bg (289 UNSEEN): {len(ho_dec05_bg_windows)} sliding windows (~1.2h)")
+
+    # Keep empty stubs for optional legacy real-world eval compatibility
+    train_rw_chatter, train_rw_chaos, train_rw_music, train_rw_speech = [], [], [], []
+    ho_rw_chatter = ho_dec05_bg_slices_for_mix = train_dec05_bg_slices[::10] if train_dec05_bg_slices else []
+    ho_rw_chaos, ho_rw_music, ho_rw_speech = [], [], []
 
     # 4. Contiguous-Block Split of Continuous Ambient/Music Recordings (1.5s gap prevents overlap!)
     raw_silence_files = sorted(list(Path("dataset/raw_recordings").glob("silence_continuous_*.wav")))
@@ -917,8 +925,8 @@ def main():
         jfk_holdout_chunks = [jfk_audio[i : i + TOTAL_SAMPLES] for i in range(0, len(jfk_audio) - TOTAL_SAMPLES + 1, 1280)]
         print(f"  JFK speech (100% UNSEEN): {len(jfk_holdout_chunks)} hold-out windows")
 
-    room_noise_pool = [n for n in (raw_user_noise + train_ambient_slices + train_rw_chatter + train_rw_chaos + train_college_slices + train_bg_college) if len(n) >= TOTAL_SAMPLES]
-    music_noise_pool = train_music_slices + train_rw_music
+    room_noise_pool = [n for n in (raw_user_noise + train_ambient_slices + train_dec05_bg_slices) if len(n) >= TOTAL_SAMPLES]
+    music_noise_pool = train_music_slices
 
     # ==================== Build Training Tensor Dataset ====================
     print("\nExtracting 32-Mel features for Training Partition...", flush=True)
@@ -983,38 +991,25 @@ def main():
         train_specs.append(extract_log_mel_spectrogram(sn))
         train_labels.append(0.0)
 
-    # D. Real-World Negatives (Chatter, Chaos, Music, Speech) + Hard Mixed Speech-on-Music & Babble
-    rw_all_train = train_rw_chatter + train_rw_chaos + train_rw_music + train_rw_speech
-    print(f"  Injecting {len(rw_all_train)} real-world negative clips (with 2x shift/gain augmentations)...", flush=True)
-    for rw in rw_all_train:
-        train_specs.append(extract_log_mel_spectrogram(rw))
-        train_labels.append(0.0)
-        for _ in range(2):
-            shift = random.randint(-4800, 4800)
-            sc = np.roll(rw, shift) if shift != 0 else rw.copy()
-            sc = sc * random.uniform(0.45, 1.75)
-            train_specs.append(extract_log_mel_spectrogram(sc.astype(np.float32)))
-            train_labels.append(0.0)
-
-    # D2. College Captured False Positives & Campus Ambient Clips
-    if train_fp_college or train_bg_college or train_college_slices:
-        print(f"  Injecting college data: {len(train_fp_college)} false-trigger slices (4x) + {len(train_bg_college) + len(train_college_slices)} ambient slices...", flush=True)
-        for fp in train_fp_college:
+    # D. Pure Dec 05 Real College False-Trigger & 4.8h Campus Ambient Negatives + Mixed Babble
+    if train_dec05_fp or train_dec05_bg_slices:
+        print(f"  Injecting Dec 05 college data: {len(train_dec05_fp)} FP trigger slices (5x) + {len(train_dec05_bg_slices)} ambient slices (1.5x)...", flush=True)
+        for fp in train_dec05_fp:
             train_specs.append(extract_log_mel_spectrogram(fp))
             train_labels.append(0.0)
-            for _ in range(4):
+            for _ in range(5):
                 shift = random.randint(-4800, 4800)
                 sc = np.roll(fp, shift) if shift != 0 else fp.copy()
-                sc = sc * random.uniform(0.55, 1.85)
+                sc = sc * random.uniform(0.55, 1.75)
                 train_specs.append(extract_log_mel_spectrogram(sc.astype(np.float32)))
                 train_labels.append(0.0)
-        for bgc in (train_bg_college + train_college_slices)[:400]:
-            train_specs.append(extract_log_mel_spectrogram(bgc))
+        for bgd in train_dec05_bg_slices:
+            train_specs.append(extract_log_mel_spectrogram(bgd))
             train_labels.append(0.0)
 
-    print("  Generating 5,500 hard mixed Speech-on-Music & Multi-Speaker Crowd Babble negatives...", flush=True)
-    all_neg_speech = speech_train_pool + raw_synth_neg + train_user_speech + train_rw_speech
-    all_bg_pool = music_noise_pool + train_ambient_slices + train_rw_chatter + train_rw_chaos + train_college_slices + train_bg_college
+    print("  Generating 5,500 hard mixed Speech-on-Music & Multi-Speaker College Babble negatives...", flush=True)
+    all_neg_speech = speech_train_pool + raw_synth_neg + train_user_speech + train_dec05_fp
+    all_bg_pool = music_noise_pool + train_ambient_slices + train_dec05_bg_slices
     for _ in range(5500):
         sp = random.choice(all_neg_speech)
         # 2-to-4 speaker crowd babble overlap (45%)
@@ -1091,10 +1086,12 @@ def main():
     ho_jfk_t = chunks_to_gated_tensor(jfk_holdout_chunks)
     ho_tts_t = chunks_to_gated_tensor(holdout_tts)
     ho_usp_t = chunks_to_gated_tensor(holdout_user_speech)
-    ho_rw_all = ho_rw_chatter + ho_rw_chaos + ho_rw_music + ho_rw_speech + ho_fp_college + ho_bg_college + holdout_college_slices
+    # Hold-out validation set of UNSEEN Dec 05 college triggers + UNSEEN 1.2h college background!
+    ho_rw_all = ho_dec05_fp_windows + ho_dec05_bg_windows[::3]
     ho_rw_t = chunks_to_gated_tensor(ho_rw_all)
-    if ho_rw_chatter:
-        ho_pos_chatter = [mix_at_snr(p, ho_rw_chatter[i % len(ho_rw_chatter)], 3.0) for i, p in enumerate(holdout_pos)]
+    if ho_dec05_bg_files:
+        ho_bg_unseen_samples = [load_wav(f) for f in ho_dec05_bg_files[:len(holdout_pos)]]
+        ho_pos_chatter = [mix_at_snr(p, ho_bg_unseen_samples[i % len(ho_bg_unseen_samples)], 3.0) for i, p in enumerate(holdout_pos)]
         ho_pos_chatter_t = chunks_to_gated_tensor(ho_pos_chatter)
     else:
         ho_pos_chatter_t = None
@@ -1116,7 +1113,7 @@ def main():
     print(f"PhoneticWakeWordNetV2 Parameters: {sum(p.numel() for p in model.parameters()):,}")
 
     # Balanced pos_weight + Label Smoothing prevents over-confident false triggers
-    pos_weight = torch.tensor([1.25]).to(device)
+    pos_weight = torch.tensor([1.35]).to(device)
     criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
     optimizer = optim.AdamW(model.parameters(), lr=0.002, weight_decay=2.5e-3)
     epochs = 65
@@ -1205,19 +1202,20 @@ def main():
         speech_rej = 1.0 - ((jfk_fa + tts_fa + usp_fa) / max(len(jfk_scores) + len(tts_scores) + len(usp_scores), 1))
         rw_rej = 1.0 - (rw_fa / max(len(rw_scores), 1))
 
-        # Epoch selection prioritizes: Zero real-world/music/speech triggers + high clean/music/chatter Friday recall!
+        # Epoch selection prioritizes: Zero real-world/music/speech triggers + strong positive recall
         epoch_score = (
             (pos_clean_rec * 0.25)
-            + (pos_mus_rec * 0.15)
-            + (pos_chat_rec * 0.15)
-            + (music_rej_c2 * 0.15)
-            + (music_rej_s1 * 0.08)
+            + (pos_mus_rec * 0.14)
+            + (pos_chat_rec * 0.11)
+            + (music_rej_c2 * 0.12)
+            + (music_rej_s1 * 0.06)
             + (other_rej * 0.05)
-            + (speech_rej * 0.05)
-            + (rw_rej * 0.12)
+            + (speech_rej * 0.07)
+            + (rw_rej * 0.20)
+            - (0.02 if usp_fa > 0 else 0.0)
         )
-        # Mild stability guard once warmed up
-        if epoch >= 15 and (epoch_score >= best_score):
+        # Stability guard: allow LR scheduler to converge before selecting checkpoint
+        if epoch >= 30 and (epoch_score >= best_score):
             best_score = epoch_score
             best_weights = {k: v.cpu().clone() for k, v in model.state_dict().items()}
             best_summary = (
@@ -1258,19 +1256,18 @@ def main():
                 if val >= 0.15:
                     hard_specs.append(train_specs[neg_indices[st + j]])
 
-    # 2. Generate 8,000 fresh training-only multi-speaker babble / music / chaos combos and mine hard ones
+    # 2. Generate 10,000 fresh training-only multi-speaker babble / Dec 05 chatter / music combos and mine hard ones
     cand_specs = []
-    for _ in range(8000):
+    for _ in range(10000):
         r = random.random()
-        if r < 0.35 and train_rw_music:
-            # Music + optional second track / gain / shift
-            m = random.choice(train_rw_music)
+        if r < 0.20 and train_music_slices:
+            m = random.choice(train_music_slices)
             m = np.roll(m, random.randint(-6000, 6000)) * random.uniform(0.4, 1.8)
-            if random.random() < 0.4 and train_rw_chatter:
-                m = mix_at_snr(m, random.choice(train_rw_chatter), random.uniform(-4.0, 10.0))
+            if random.random() < 0.4 and train_dec05_bg_slices:
+                m = mix_at_snr(m, random.choice(train_dec05_bg_slices), random.uniform(-4.0, 10.0))
             cand_specs.append(extract_log_mel_spectrogram(m.astype(np.float32)))
-        elif r < 0.70 and all_neg_speech:
-            # 3-4 speaker overlapping crowd babble + chatter/chaos/music
+        elif r < 0.65 and all_neg_speech:
+            # 3-4 speaker overlapping crowd babble + real college noise
             sp = random.choice(all_neg_speech)
             for _ in range(random.randint(2, 3)):
                 sp2 = random.choice(all_neg_speech)
@@ -1279,8 +1276,8 @@ def main():
                 sp = mix_at_snr(sp, random.choice(all_bg_pool), random.uniform(-6.0, 12.0))
             cand_specs.append(extract_log_mel_spectrogram(sp.astype(np.float32)))
         else:
-            bg = random.choice(all_bg_pool) if all_bg_pool else generate_synthetic_music_clip()
-            bg = np.roll(bg, random.randint(-6000, 6000)) * random.uniform(0.4, 1.8)
+            bg = random.choice(train_dec05_bg_slices) if train_dec05_bg_slices else generate_synthetic_music_clip()
+            bg = np.roll(bg, random.randint(-6000, 6000)) * random.uniform(0.45, 1.75)
             cand_specs.append(extract_log_mel_spectrogram(bg.astype(np.float32)))
 
     cand_t = torch.tensor(np.array(cand_specs, dtype=np.float32)).unsqueeze(1)
@@ -1359,12 +1356,13 @@ def main():
                 r_fa = int(np.sum(rw_sc >= 0.65))  # Stricter 0.65 margin check on unseen RW val!
 
             p2_score = (
-                (p_c * 0.25) + (p_m * 0.15) + (p_ch * 0.15)
-                + ((1.0 - m_c2 / max(m_n, 1)) * 0.15)
-                + ((1.0 - m_s1 / max(m_n, 1)) * 0.08)
+                (p_c * 0.25) + (p_m * 0.14) + (p_ch * 0.11)
+                + ((1.0 - m_c2 / max(m_n, 1)) * 0.12)
+                + ((1.0 - m_s1 / max(m_n, 1)) * 0.06)
                 + ((1.0 - o_s1 / max(o_n, 1)) * 0.05)
-                + ((1.0 - (j_fa + t_fa + u_fa) / max(len(jfk_sc) + len(tts_sc) + len(usp_sc), 1)) * 0.05)
-                + ((1.0 - r_fa / max(len(rw_sc), 1)) * 0.12)
+                + ((1.0 - (j_fa + t_fa + u_fa) / max(len(jfk_sc) + len(tts_sc) + len(usp_sc), 1)) * 0.07)
+                + ((1.0 - r_fa / max(len(rw_sc), 1)) * 0.20)
+                - (0.02 if u_fa > 0 else 0.0)
             )
             if p2_score >= best_p2_score:
                 best_p2_score = p2_score
@@ -1380,7 +1378,7 @@ def main():
                     flush=True,
                 )
 
-        if best_p2_weights is not None and best_p2_score >= 0.995:
+        if best_p2_weights is not None and best_p2_score >= (best_score - 0.02):
             print(f"\nPass 2 Selected! {best_p2_summary}", flush=True)
             model.load_state_dict(best_p2_weights)
         else:

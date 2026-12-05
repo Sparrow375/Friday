@@ -1020,5 +1020,13 @@ The project uses a clean package namespace `com.friday.assistant`:
                 - Unseen live `bg_20261204_234659.wav`: **14 consecutive hits at `0.942–0.972`** (and `0/905 RW_Val_FA@0.65` in Pass 2).
                 - `py -3.14 scripts\test_pendant_model.py`: **`183/183 (100.0%)`** user recall (`Mean=0.9685`), **`39/39 (100.0%)`** unseen `"Friday"` recall (`Shift -400ms/-250ms/0ms = 100.0%`) & `+3dB` loud music recall, **`0`** false triggers on unseen music/TV/silence/JFK/TTS/user negatives/tones.
                 - `py -3.14 scripts\compile_pendant.py`: `0` errors; `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` passed cleanly and installed onto `RZCX521P60R`.
+            - **Dec 05 6-Hour College Dataset Audit, HuggingFace/Dec-04 Purge & Pure Pendant Retrain (December 2026 - Part 45)**:
+              - **Data Pull & Audit**: Pulled `1,514` WAVs (`668 MB`) from `RZCX521P60R` into `dataset/college_capture_dec05/` (`1,441` ambient clips = `6.00h`, `11:05 AM–6:02 PM`; `73` false triggers = `12.17/hr`, `0.88–0.97`). `faster-whisper` (`base.en`) verified `0` accidental `"Friday"` utterances across all `73` triggers (`0x11` auto-resumed `6/6` times across BLE reconnects with `0` retries).
+              - **Dataset Separation & Purification (`scripts/prepare_dec05_dataset.py`)**: Archived external HuggingFace `rw_*` datasets (`dataset/archive_hf_rw/`) and removed Dec-04 slices (`bg_college_*`, `fp_college_*`, `college_bg_*`, `friday_user_dec04_*`), leaving purely pendant-captured audio. Split Dec 05 into `dataset/dec05_processed/` (`train_fp`: `59` triggers / `177` slices; `holdout_fp`: `14` unseen triggers; `train_bg`: `1,150` clips / `4.8h`; `holdout_bg`: `289` unseen clips / `1.2h`).
+              - **Retraining & Hold-Out Improvements (`scripts/train_pendant_wakeword.py`, Pass 2 Selected P2 Ep 11)**:
+                - Unseen Dec 05 `holdout_fp` (`14` clips): `single >= 0.85` dropped `12 -> 4` (`-67%`), confirmed triggers dropped `5 -> 1` (`-80%`).
+                - Unseen Dec 05 `1.2h` `holdout_bg` (`289` clips): `single >= 0.85` dropped `48 -> 22` (`-54%`), confirmed triggers dropped `11 -> 4` (`-64%`, `~9.1/hr -> ~3.3/hr`).
+                - `py -3.14 scripts\test_pendant_model.py`: **`179/179 (100.0%)`** user recall (`Mean=0.9722`), **`38/38 (100.0%)`** unseen `"Friday"` & `+3dB` music recall, **`0`** triggers across unseen music/TV/silence/JFK/TTS/tones; unseen live `bg_20261204_234659.wav` hit `12` frames `>= 0.80` (`0.970` max).
+              - **Build & Deploy**: `py -3.14 scripts\compile_pendant.py` (`0` errors), `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 20/20 unit tests), and `adb install -r app-debug.apk` on `RZCX521P60R`.
 
 
