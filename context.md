@@ -1035,5 +1035,13 @@ The project uses a clean package namespace `com.friday.assistant`:
                 - Unseen Dec 05 `holdout_fp` (`14` clips): `single >= 0.85` dropped **`12 -> 1` (`-92%`)**, confirmed triggers `5 -> 1`.
                 - `py -3.14 scripts\test_pendant_model.py`: **`179/179 (100.0%)`** user recall (`Mean=0.9768`), **`38/38 (100.0%)`** unseen `"Friday"` & `+3dB` loud music recall, **`0`** triggers on unseen music/TV/silence/JFK/TTS/tones.
                 - `py -3.14 scripts\compile_pendant.py`: `0` errors; `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` passed and installed onto `RZCX521P60R`.
+            - **Dec 07 False-Trigger Ingestion & Wake-Word Hardening (December 2026 - Part 47)**:
+              - Pulled only the `9` new Dec 07 `fp_trigger_20261207_*.wav` clips (`10:19 AM–4:59 PM`, `~1.4/hr`) into `dataset/college_capture_dec07/`, verified `0` accidental `"Friday"` utterances via `faster-whisper`, sliced into `dataset/dec07_processed/train_fp/` (`27` slices), and retrained `PhoneticWakeWordNetV2` (`P2 Ep 13`, `181,725` exhaustive `80ms` college windows scanned).
+              - **Verification**:
+                - Unseen Dec 05 `holdout_fp` (`14` clips): **`0/14`** multi-frame triggers (`single>=0.85 = 2`).
+                - Unseen Dec 05 `1.20h` `holdout_bg` (`289` clips): **`3` single `>= 0.85` / `1` confirmed trigger (`~0.8/hr`)**.
+                - Dec 07 triggers (`9` clips): **`0/9`** (`single>=0.85 = 0`).
+                - `py -3.14 scripts\test_pendant_model.py`: **`179/179 (100.0%)`** user recall (`Mean=0.9720`), **`38/38 (100.0%)`** unseen `"Friday"` (`-400..+400ms`: `97.4%–100.0%`) & `+3dB` loud music recall, **`0`** triggers across unseen music/TV/silence/JFK/TTS/user negatives (`Max=0.4657`)/tones.
+                - `py -3.14 scripts\compile_pendant.py`: `0` errors; `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` passed and installed onto `RZCX521P60R`.
 
 

@@ -881,9 +881,11 @@ def main():
     raw_synth_neg = [load_wav(f) for f in synth_neg_files]
     holdout_tts = [load_wav(f) for f in holdout_tts_files]
 
-    # 3b. Load Pure Dec 05 Real College Dataset (Separated directories, Zero HF/Dec 04 leakage)
+    # 3b. Load Pure Dec 05 + Dec 07 Real College Dataset (Separated directories, Zero HF/Dec 04 leakage)
     dec05_root = Path("dataset/dec05_processed")
+    dec07_root = Path("dataset/dec07_processed")
     train_dec05_fp = [load_wav(f) for f in sorted((dec05_root / "train_fp").glob("*.wav"))] if (dec05_root / "train_fp").exists() else []
+    train_dec07_fp = [load_wav(f) for f in sorted((dec07_root / "train_fp").glob("*.wav"))] if (dec07_root / "train_fp").exists() else []
     ho_dec05_fp_files = sorted((dec05_root / "holdout_fp").glob("*.wav")) if (dec05_root / "holdout_fp").exists() else []
     train_dec05_bg_files = sorted((dec05_root / "train_bg").glob("*.wav")) if (dec05_root / "train_bg").exists() else []
     ho_dec05_bg_files = sorted((dec05_root / "holdout_bg").glob("*.wav")) if (dec05_root / "holdout_bg").exists() else []
@@ -913,8 +915,8 @@ def main():
         for st in range(0, len(raw_hb) - TOTAL_SAMPLES + 1, 2560):
             ho_dec05_bg_windows.append(raw_hb[st : st + TOTAL_SAMPLES])
 
-    print(f"\nPure Dec 05 Real College Data Loaded:")
-    print(f"  train_fp (59 triggers):  {len(train_dec05_fp)} 1.5s hard-negative slices")
+    print(f"\nPure Dec 05 + Dec 07 Real College Data Loaded:")
+    print(f"  train_fp (59 Dec05 triggers): {len(train_dec05_fp)} slices | train_fp (9 Dec07 triggers): {len(train_dec07_fp)} slices")
     print(f"  holdout_fp (14 UNSEEN):  {len(ho_dec05_fp_windows)} sliding windows")
     print(f"  train_bg (1,150 clips):  {len(train_dec05_bg_slices)} ambient 1.5s slices (~4.8h)")
     print(f"  holdout_bg (289 UNSEEN): {len(ho_dec05_bg_windows)} sliding windows (~1.2h)")
@@ -1025,10 +1027,11 @@ def main():
         train_specs.append(extract_log_mel_spectrogram(sn))
         train_labels.append(0.0)
 
-    # D. Pure Dec 05 Real College False-Trigger & 4.8h Campus Ambient Negatives + Mixed Babble
-    if train_dec05_fp or train_dec05_bg_slices:
-        print(f"  Injecting Dec 05 college data: {len(train_dec05_fp)} FP trigger slices (5x) + {len(train_dec05_bg_slices)} ambient slices (1.5x)...", flush=True)
-        for fp in train_dec05_fp:
+    # D. Pure Dec 05 + Dec 07 Real College False-Trigger & 4.8h Campus Ambient Negatives + Mixed Babble
+    all_college_fps = train_dec05_fp + train_dec07_fp
+    if all_college_fps or train_dec05_bg_slices:
+        print(f"  Injecting college data: {len(all_college_fps)} FP trigger slices (Dec05={len(train_dec05_fp)}, Dec07={len(train_dec07_fp)}) + {len(train_dec05_bg_slices)} ambient slices...", flush=True)
+        for fp in all_college_fps:
             train_specs.append(extract_log_mel_spectrogram(fp))
             train_labels.append(0.0)
             for _ in range(5):
@@ -1042,7 +1045,7 @@ def main():
             train_labels.append(0.0)
 
     print("  Generating 5,500 hard mixed Speech-on-Music & Multi-Speaker College Babble negatives...", flush=True)
-    all_neg_speech = speech_train_pool + raw_synth_neg + train_user_speech + train_dec05_fp
+    all_neg_speech = speech_train_pool + raw_synth_neg + train_user_speech + all_college_fps
     all_bg_pool = music_noise_pool + train_ambient_slices + train_dec05_bg_slices
     for _ in range(5500):
         sp = random.choice(all_neg_speech)
@@ -1296,7 +1299,8 @@ def main():
     exhaustive_scanned = 0
     dec05_raw_fps = sorted(Path("dataset/college_capture_dec05").glob("fp_trigger_20261205_*.wav"))
     dec05_train_raw_fps = dec05_raw_fps[: max(1, int(len(dec05_raw_fps) * 0.82))]
-    scan_files = list(train_dec05_bg_files) + list(dec05_train_raw_fps)
+    dec07_raw_fps = sorted(Path("dataset/college_capture_dec07").glob("fp_trigger_*.wav"))
+    scan_files = list(train_dec05_bg_files) + list(dec05_train_raw_fps) + list(dec07_raw_fps)
     with torch.no_grad():
         for sf in scan_files:
             raw_x = load_wav(sf)
